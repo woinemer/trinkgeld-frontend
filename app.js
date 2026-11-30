@@ -548,12 +548,18 @@
     // ---- 5 Freigabe
     var f5 = h('div', {}), s5 = [f5];
     if (k.status === 'entwurf') {
-      s5.push(h('p', { text: 'Wenn alles stimmt, markiert ein Admin die Abrechnung als geprüft. Danach gibt ein zweiter Admin sie frei (4-Augen-Prinzip).' }));
+      var vierAugenAn = d.stammdaten.einstellungen.vierAugen !== false;
+      s5.push(h('p', { text: vierAugenAn ? 'Wenn alles stimmt, markiert ein Admin die Abrechnung als geprüft. Danach gibt ein zweiter Admin sie frei (4-Augen-Prinzip). Ein Superadmin darf auch selbst freigeben.'
+        : 'Wenn alles stimmt, markiert ein Admin die Abrechnung als geprüft und gibt sie danach frei. Das 4-Augen-Prinzip ist abgeschaltet.' }));
       if (darf('admin')) s5.push(h('div', { class: 'knoepfe' }, knopf('Als geprüft markieren', 'haupt', f5, function () { return api('abrechnungPruefen', { monat: monat }).then(neu); })));
     } else if (k.status === 'geprueft') {
-      var selbst = k.erstelltVon === zustand.benutzer.id;
-      s5.push(h('p', { text: selbst ? 'Du hast diese Abrechnung erstellt und kannst sie deshalb nicht selbst freigeben. Das muss ein anderer Admin tun.'
-        : 'Die Abrechnung ist geprüft. Mit der Freigabe wird der Monat gesperrt.' }));
+      var ersteller = k.erstelltVon === zustand.benutzer.id;
+      var vierAugen = d.stammdaten.einstellungen.vierAugen !== false;
+      var selbst = ersteller && vierAugen && !darf('superadmin');
+      s5.push(h('p', { text: selbst ? 'Du hast diese Abrechnung erstellt und kannst sie deshalb nicht selbst freigeben. Das muss ein anderer Admin oder ein Superadmin tun.'
+        : (ersteller && vierAugen) ? 'Die Abrechnung ist geprüft. Du hast sie selbst erstellt; als Superadmin darfst du sie trotzdem freigeben. Das wird im Protokoll vermerkt. Mit der Freigabe wird der Monat gesperrt.'
+          : (ersteller ? 'Die Abrechnung ist geprüft. Das 4-Augen-Prinzip ist abgeschaltet, du darfst sie selbst freigeben. Mit der Freigabe wird der Monat gesperrt.'
+            : 'Die Abrechnung ist geprüft. Mit der Freigabe wird der Monat gesperrt.') }));
       if (darf('admin') && !selbst) s5.push(h('div', { class: 'knoepfe' }, knopf('Freigeben und sperren', 'haupt', f5, function () { return api('abrechnungFreigeben', { monat: monat }).then(neu, function (e) { return neu().then(function () { window.alert(e.message); }); }); })));
     } else if (darf('superadmin')) {
       var grund = h('input', { type: 'text', maxlength: '500' });

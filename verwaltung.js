@@ -149,6 +149,7 @@
     var fehler = h('div', {});
     var fAb = h('input', { type: 'month', value: monat });
     var fNachAbzug = h('input', { type: 'checkbox', checked: !!w.rundung.nachAbzug });
+    var fVierAugen = h('input', { type: 'checkbox', checked: w.vierAugen !== false });
     var fRundung = A.auswahl([['halbe_euro', 'auf halbe und ganze Euro (unter 50 Cent ab, genau 50 bleibt, darüber auf)'], ['cent', 'nur auf Cent']], w.rundung.modus);
 
     var abtZeilen = [], abtKoerper = h('tbody', {});
@@ -199,7 +200,7 @@
     (w.feiertagslisten || []).forEach(ftZeile);
 
     function sammle() {
-      var aus = { abteilungen: [], zeitarten: {}, kostenstellen: {}, rundung: { modus: fRundung.value, nachAbzug: fNachAbzug.checked }, festeAnteile: [], feiertagslisten: [] };
+      var aus = { abteilungen: [], zeitarten: {}, kostenstellen: {}, rundung: { modus: fRundung.value, nachAbzug: fNachAbzug.checked }, festeAnteile: [], feiertagslisten: [], vierAugen: fVierAugen.checked };
       festZeilen.forEach(function (z) {
         if (z.anteil.value.trim() === '' && !z.wer.value) return;
         if (!z.wer.value) throw new Error('Fester Anteil: bitte die Person wählen.');
@@ -264,6 +265,9 @@
         h('div', { class: 'karte' }, h('h2', { text: 'Rundung der Auszahlung' }), A.feld('Regel', fRundung),
           h('label', {}, fNachAbzug, ' Nach einem Abzug noch einmal runden'),
           h('p', { class: 'klein leise', text: 'Beispiel: 124,00 € minus 12,30 € Abzug ergibt 111,70 €. Mit Haken kommen 112,00 € in die Tasche, ohne Haken 111,70 €. Die Differenz steht als Zuschuss Betrieb oder Rest Trinkgeld in der Aufstellung.' })),
+        h('div', { class: 'karte' }, h('h2', { text: 'Freigabe' }),
+          h('label', {}, fVierAugen, ' 4-Augen-Prinzip: Wer eine Abrechnung erstellt hat, darf sie nicht selbst freigeben'),
+          h('p', { class: 'klein leise', text: 'Mit Haken braucht jede Freigabe eine zweite Person mit Admin-Rechten. Ein Superadmin darf immer auch selbst freigeben; das steht dann im Protokoll. Ohne Haken darf jeder Admin seine eigene Abrechnung freigeben.' })),
         h('div', { class: 'karte' }, fehler, h('div', { class: 'reihe' }, A.feld('Änderung gilt ab Monat', fAb),
           h('div', { class: 'fest' }, h('button', { type: 'submit', class: 'haupt', text: 'Einstellungen speichern' }))))]),
       h('div', { class: 'karte' }, h('h2', { text: 'Bisherige Stände' }), h('ul', {}, d.einstellungen.map(function (e) { return h('li', { text: 'gültig ab ' + A.monatName(e.gueltigAb) }); })))]);
