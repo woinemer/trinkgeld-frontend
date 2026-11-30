@@ -124,19 +124,31 @@
   function ApiFehler(f) { this.code = f.code; this.message = f.text; this.daten = f.daten; }
   ApiFehler.prototype = Object.create(Error.prototype);
 
+  // Nach Änderungen an einer Abrechnung liefert der Server den neuen Stand gleich mit; baueMonat holt ihn hier ab.
+  var mitgeliefert = null;
   function api(aktion, daten) {
+    var danach = (daten && typeof daten.monat === 'string' && aktion !== 'abrechnungLies' && aktion !== 'abrechnungAnlegen' && aktion !== 'stammdatenLies')
+      ? { aktion: 'abrechnungLies', daten: { monat: daten.monat } } : undefined;
+    if (aktion === 'abrechnungLies' && mitgeliefert && mitgeliefert.monat === daten.monat && Date.now() - mitgeliefert.zeit < 4000) {
+      var fertig = mitgeliefert.daten; mitgeliefert = null;
+      return Promise.resolve(fertig);
+    }
+    mitgeliefert = null;
     if (!KONFIG.apiUrl) return Promise.reject(new ApiFehler({ code: 'konfig', text: 'Die Adresse der API fehlt in config.js.' }));
     return fetch(KONFIG.apiUrl, {
       method: 'POST', redirect: 'follow', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // vermeidet die CORS-Voranfrage bei Apps Script
-      body: JSON.stringify({ aktion: aktion, daten: daten || {}, token: zustand.token })
+      body: JSON.stringify({ aktion: aktion, daten: daten || {}, token: zustand.token, danach: danach })
     }).then(function (r) {
       if (!r.ok) throw new ApiFehler({ code: 'netz', text: 'Der Server antwortet nicht (' + r.status + ').' });
       return r.json();
     }, function () {
       throw new ApiFehler({ code: 'netz', text: 'Keine Verbindung zum Server.' });
     }).then(function (j) {
-      if (j.ok) return j.daten;
+      if (j.ok) {
+        if (danach && j.danach) mitgeliefert = { monat: danach.daten.monat, daten: j.danach, zeit: Date.now() };
+        return j.daten;
+      }
       if (j.fehler.code === 'nicht_angemeldet' && zustand.token) { vergissAnmeldung(); zeige(); }
       throw new ApiFehler(j.fehler);
     });
@@ -204,7 +216,9 @@
           eintrag('konto', 'Konto')),
         h('span', { class: 'wer', text: zustand.benutzer.name + ' (' + ROLLEN[zustand.benutzer.rolle] + ')' }), themaKnopf())));
     }
-    var main = h('main', { class: schmal ? 'schmal' : null }, inhalt, zustand.benutzer ? null : h('div', { class: 'thema-zeile' }, themaKnopf()));
+    // auf den Seiten ohne Anmeldung steht das Logo über der Karte auf dunklem Grund
+    var main = h('main', { class: schmal ? 'schmal' : null },
+      (!zustand.benutzer && KONFIG.logo) ? h('img', { class: 'logo', src: KONFIG.logo, alt: KONFIG.betrieb || '' }) : null, inhalt, zustand.benutzer ? null : h('div', { class: 'thema-zeile' }, themaKnopf()));
     app.appendChild(main);
     return main;
   }
@@ -235,7 +249,6 @@
     var email = h('input', { type: 'email', autocomplete: 'username', required: true });
     var pw = h('input', { type: 'password', autocomplete: 'current-password', required: true });
     rahmen(h('div', { class: 'karte' },
-      KONFIG.logo ? h('img', { class: 'logo', src: KONFIG.logo, alt: KONFIG.betrieb || '' }) : null,
       h('h1', { text: 'Trinkgeld' }), h('p', { class: 'leise', text: KONFIG.betrieb || '' }),
       formular(fehler, function () {
         return api('anmelden', { email: email.value, passwort: pw.value }).then(function (d) {
@@ -757,8 +770,25 @@
       var rNeu = h('input', { type: 'radio', name: 'art' + i, checked: true }), rBek = h('input', { type: 'radio', name: 'art' + i });
       var schalte = function () { teilNeu.hidden = !rNeu.checked; teilBekannt.hidden = rNeu.checked; };
       rNeu.addEventListener('change', schalte); rBek.addEventListener('change', schalte);
-      return { el: h('fieldset', { class: 'einordnen' }, h('legend', { text: u.name + ' · Personal-Nr. ' + u.personalNr + ' · ' + std(u.minuten) + ' Std.' }),
-        h('div', { class: 'wahl' }, h('label', {}, rNeu, 'neue Person'), h('label', {}, rBek, 'bekannte Person mit neuer Nummer')), teilNeu, teilBekannt),
+      var extras = { deckel: null, pauschalen: [] };
+      var legende = h('legend', { text: u.name + ' · Personal-Nr. ' + u.personalNr + ' · ' + std(u.minuten) + ' Std.' });
+      var zusatzInfo = h('p', { class: 'klein leise', hidden: true });
+      return { personalNr: u.personalNr, name: u.name, extras: extras,
+        // Vorbelegung aus einer Datei: Auswahl setzen, nichts speichern
+        belege: function (abtId, stufenMap, deckelMin, pauschalen) {
+          rNeu.checked = true; schalte();
+          abteilung.value = abtId;
+          var neueFelder = stufenFelder(abt, stufenMap);
+          stufen.el.replaceWith(neueFelder.el); stufen = neueFelder;
+          extras.deckel = deckelMin; extras.pauschalen = pauschalen;
+          var texte = [];
+          if (deckelMin !== null) texte.push('Deckel ' + std(deckelMin) + ' h');
+          pauschalen.forEach(function (p) { texte.push('Pauschale ' + std(p.minuten) + ' h ' + abt[p.abteilung].name); });
+          zusatzInfo.textContent = texte.length ? 'Wird nach dem Übernehmen angelegt: ' + texte.join(', ') : '';
+          zusatzInfo.hidden = !texte.length;
+        },
+        el: h('fieldset', { class: 'einordnen' }, legende,
+        h('div', { class: 'wahl' }, h('label', {}, rNeu, 'neue Person'), h('label', {}, rBek, 'bekannte Person mit neuer Nummer')), teilNeu, teilBekannt, zusatzInfo),
         wert: function () {
           if (rBek.checked) {
             if (!wer.value) throw new Error(u.name + ': Bitte die bekannte Person auswählen.');
@@ -770,10 +800,98 @@
           return { personalNr: u.personalNr, art: 'neu', name: name.value, stammabteilung: abteilung.value, stufen: st };
         } };
     });
+    // ---- Vorbelegung aus einer Datei: Personal-Nr., Abteilung, Stufe(n), optional Deckel und Pauschalen
+    var vAus = h('div', {}), vDatei = h('input', { type: 'file', accept: '.xlsx,.xls,.csv' });
+    var abtNachName = {};
+    Object.keys(abt).forEach(function (id) { if (abt[id].aktiv) { abtNachName[id.toLowerCase()] = id; abtNachName[abt[id].name.toLowerCase()] = id; } });
+    function belegeVor(zeilen) {
+      var kopfIdx = -1, i;
+      for (i = 0; i < Math.min(zeilen.length, 10); i++) { if (zeilen[i].some(function (c) { return String(c).trim() === 'Personal-Nr.'; })) { kopfIdx = i; break; } }
+      if (kopfIdx < 0) throw new Error('In der Datei fehlt die Spalte „Personal-Nr.“.');
+      var kopf = zeilen[kopfIdx].map(function (c) { return String(c).trim(); });
+      var sp = function (n) { return kopf.indexOf(n); };
+      var cNr = sp('Personal-Nr.'), cAbt = sp('Abteilung'), cStufe = sp('Stufe'), cDeckel = sp('Deckel');
+      if (cAbt < 0) throw new Error('In der Datei fehlt die Spalte „Abteilung“.');
+      var cStufen = {}, cPausch = {};
+      Object.keys(abt).forEach(function (id) {
+        if (sp('Stufe ' + abt[id].name) >= 0) cStufen[id] = sp('Stufe ' + abt[id].name);
+        if (sp('Pauschale ' + abt[id].name) >= 0) cPausch[id] = sp('Pauschale ' + abt[id].name);
+      });
+      var nachNr = {};
+      eintraege.forEach(function (e) { nachNr[e.personalNr] = e; });
+      var belegt = 0, probleme = [], gesehen = {};
+      for (i = kopfIdx + 1; i < zeilen.length; i++) {
+        var z = zeilen[i], nr = String(z[cNr] === undefined ? '' : z[cNr]).trim();
+        if (!nr || !nachNr[nr]) continue;
+        gesehen[nr] = true;
+        var e = nachNr[nr], abtId = abtNachName[String(z[cAbt] || '').trim().toLowerCase()];
+        if (!abtId) { probleme.push(e.name + ': Abteilung „' + (z[cAbt] || '') + '“ unbekannt'); continue; }
+        var st = {};
+        var lies = function (wert, id) {
+          var t = String(wert === undefined || wert === null ? '' : wert).replace('%', '').trim();
+          if (t === '') return;
+          var zahl = Number(t.replace(',', '.'));
+          if (zahl > 0 && zahl <= 1) zahl = Math.round(zahl * 100);
+          if (abt[id].stufen.indexOf(zahl) < 0) { probleme.push(e.name + ': Stufe ' + t + ' gibt es in ' + abt[id].name + ' nicht'); return; }
+          st[id] = zahl;
+        };
+        if (cStufe >= 0) lies(z[cStufe], abtId);
+        Object.keys(cStufen).forEach(function (id) { lies(z[cStufen[id]], id); });
+        var deckel = null, pausch = [];
+        if (cDeckel >= 0 && String(z[cDeckel] || '').trim() !== '') {
+          deckel = minutenAusEingabe(String(z[cDeckel]), false);
+          if (deckel === null) { probleme.push(e.name + ': Deckel „' + z[cDeckel] + '“ nicht verstanden'); }
+        }
+        Object.keys(cPausch).forEach(function (id) {
+          var t = String(z[cPausch[id]] === undefined ? '' : z[cPausch[id]]).trim();
+          if (t === '') return;
+          var m = minutenAusEingabe(t, false);
+          if (m === null) probleme.push(e.name + ': Pauschale „' + t + '“ nicht verstanden'); else pausch.push({ abteilung: id, minuten: m });
+        });
+        e.belege(abtId, st, deckel, pausch);
+        if (st[abtId] === undefined) probleme.push(e.name + ': Stufe für ' + abt[abtId].name + ' fehlt in der Datei, bitte unten wählen');
+        belegt++;
+      }
+      var fehlen = eintraege.filter(function (x) { return !gesehen[x.personalNr]; }).map(function (x) { return x.name; });
+      leere(vAus);
+      vAus.appendChild(meldung(belegt ? 'gut' : 'warn', belegt + ' von ' + eintraege.length + ' Personen vorbelegt. Bitte unten prüfen und dann übernehmen. Gespeichert ist noch nichts.'));
+      if (fehlen.length) vAus.appendChild(meldung('warn', 'Nicht in der Datei: ' + fehlen.join('; ')));
+      if (probleme.length) vAus.appendChild(meldung('warn', [h('strong', { text: 'Bitte ansehen:' }), h('ul', {}, probleme.map(function (t) { return h('li', { text: t }); }))]));
+    }
+    var vorbelegung = h('details', { class: 'einordnen', open: unbekannt.length > 5 }, h('summary', {}, h('strong', { text: 'Viele auf einmal: Vorbelegung aus einer Datei laden' })),
+      h('p', { class: 'klein leise', text: 'Excel- oder CSV-Datei mit den Spalten „Personal-Nr.“, „Abteilung“ und „Stufe“ (oder „Stufe Küche“, „Stufe Service“ …), optional „Deckel“ und „Pauschale Service“ … als Stunden. Die Datei füllt nur die Auswahl unten aus; gespeichert wird erst mit „Übernehmen“.' }),
+      h('div', { class: 'reihe' }, feld('Datei', vDatei), h('div', { class: 'fest' }, knopf('Vorbelegen', '', vAus, function () {
+        if (!vDatei.files || !vDatei.files[0]) throw new Error('Bitte zuerst eine Datei auswählen.');
+        return vDatei.files[0].arrayBuffer().then(function (puffer) {
+          var wb = window.XLSX.read(puffer, { type: 'array' });
+          belegeVor(window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' }));
+        });
+      }))), vAus);
+
+    // Deckel und Pauschalen aus der Vorbelegung anlegen, sobald die Personen existieren (nur Admin)
+    function legeRegelnAn() {
+      var mit = eintraege.filter(function (e) { return e.extras.deckel !== null || e.extras.pauschalen.length; });
+      if (!mit.length || !darf('admin')) return Promise.resolve();
+      return api('mitarbeiterListe').then(function (liste) {
+        var idVon = {};
+        liste.mitarbeiter.forEach(function (m) { (m.nummern || []).forEach(function (n) { if (n.quelle === d.kopf.quelle) idVon[n.nr] = m.id; }); });
+        var kette = Promise.resolve(), stamm = {};
+        liste.historie.forEach(function (hh) { stamm[hh.mitarbeiterId] = hh.stammabteilung; });
+        mit.forEach(function (e) {
+          var id = idVon[e.personalNr];
+          if (!id) return;
+          if (e.extras.deckel !== null) kette = kette.then(function () { return api('sonderregelAnlegen', { mitarbeiterId: id, typ: 'deckel', abteilung: stamm[id], minuten: e.extras.deckel, gueltigAb: monat, kommentar: 'aus Vorbelegung' }); });
+          e.extras.pauschalen.forEach(function (p) { kette = kette.then(function () { return api('sonderregelAnlegen', { mitarbeiterId: id, typ: 'pauschale', abteilung: p.abteilung, minuten: p.minuten, gueltigAb: monat, kommentar: 'aus Vorbelegung' }); }); });
+        });
+        return kette;
+      });
+    }
+
     return h('div', {},
       h('p', { text: unbekannt.length + ' Personal-Nummer(n) aus dem Export sind noch nicht bekannt. Ohne Einordnung wird nicht gerechnet.' }),
+      vorbelegung,
       formular(fehler, function () {
-        return api('neueMitarbeiterEinordnen', { monat: monat, eintraege: eintraege.map(function (e) { return e.wert(); }) }).then(neu);
+        return api('neueMitarbeiterEinordnen', { monat: monat, eintraege: eintraege.map(function (e) { return e.wert(); }) }).then(legeRegelnAn).then(neu);
       }, [eintraege.map(function (e) { return e.el; }), fehler,
         h('div', { class: 'knoepfe' }, h('button', { type: 'submit', class: 'haupt', text: darf('admin') ? 'Übernehmen' : 'Dem Admin vorschlagen' }))]));
   }
