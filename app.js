@@ -451,6 +451,8 @@
 
     // ---- 4 Ergebnis: zuerst, was in die Taschen kommt; die Rechnung dahinter steht aufklappbar darunter
     var kt = erg.kontrolle;
+    // ältere gespeicherte Stände kennen das Feld noch nicht
+    if (typeof kt.minutenDifferenz !== 'number') kt.minutenDifferenz = kt.minutenVerteilung - kt.minutenExport;
     var s4 = [];
     var pruefOk = kt.pruefungen.every(function (p) { return p.ok; });
     if (!pruefOk) s4.push(meldung('fehler', 'Eine Kontrollsumme stimmt nicht. Bitte nicht auszahlen.'));
