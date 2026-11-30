@@ -1,0 +1,215 @@
+:root {
+  /* Woinemer Hausbrauerei: Gold auf Schwarz, Serifen-Überschriften (wie woinemer-brauerei.de) */
+  --gold: #ba9f5c; --gold-dunkel: #7d6734; --gold-hell: #f4eedd; --schwarz: #0b0b0b; --kohle: #262626;
+  --bg: #f5f3ee; --flaeche: #ffffff; --text: #1c1c1c; --leise: #5f5b52; --linie: #ddd8cb;
+  --akzent: var(--gold); --akzent-text: #111111; --akzent-hell: var(--gold-hell);
+  --warn: #8a5a00; --warn-hell: #fbf1d9; --fehler: #a12622; --fehler-hell: #fbe6e4; --gut: #1f6b3a; --gut-hell: #e3f2e7;
+  --feld-bg: #ffffff; --feld-rand: #b9b5ab; --knopf-bg: #ffffff; --knopf-hover: #f1efe9; --link: var(--gold-dunkel);
+  --fehler-rand: #e4b1ad; --warn-rand: #e8d29a; --gut-rand: #b5d9c0; --info-rand: #dccfa6; --info-text: #4a3d1c;
+  --radius: 8px;
+  color-scheme: light;
+  --schrift-titel: "IBM Plex Serif", "DM Serif Display", Georgia, "Times New Roman", serif;
+  --schrift-marke: "DM Serif Display", "IBM Plex Serif", Georgia, serif;
+}
+/* Dunkelmodus: folgt dem Gerät, lässt sich über den Knopf in der Kopfleiste umschalten */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-thema="hell"]) {
+    --bg: #141414; --flaeche: #1f1f1f; --text: #ecebe7; --leise: #aaa497; --linie: #37352f;
+    --gold-hell: #332b17; --akzent-hell: #332b17; --link: #d9c282;
+    --feld-bg: #171717; --feld-rand: #5a564c; --knopf-bg: #2a2a2a; --knopf-hover: #363636;
+    --warn: #e6c36a; --warn-hell: #33290f; --warn-rand: #5c4a17;
+    --fehler: #f0a29d; --fehler-hell: #3a1917; --fehler-rand: #6e2b27;
+    --gut: #8fd3a5; --gut-hell: #15301f; --gut-rand: #24573a;
+    --info-rand: #5c4f28; --info-text: #e9dcb4;
+    color-scheme: dark;
+  }
+}
+:root[data-thema="dunkel"] {
+  --bg: #141414; --flaeche: #1f1f1f; --text: #ecebe7; --leise: #aaa497; --linie: #37352f;
+  --gold-hell: #332b17; --akzent-hell: #332b17; --link: #d9c282;
+  --feld-bg: #171717; --feld-rand: #5a564c; --knopf-bg: #2a2a2a; --knopf-hover: #363636;
+  --warn: #e6c36a; --warn-hell: #33290f; --warn-rand: #5c4a17;
+  --fehler: #f0a29d; --fehler-hell: #3a1917; --fehler-rand: #6e2b27;
+  --gut: #8fd3a5; --gut-hell: #15301f; --gut-rand: #24573a;
+  --info-rand: #5c4f28; --info-text: #e9dcb4;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { font-size: 16px; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 1rem/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+h1, h2, h3 { font-family: var(--schrift-titel); font-weight: 600; }
+h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
+h2 { font-size: 1.15rem; margin: 0 0 .75rem; }
+h3 { font-size: 1rem; margin: 1.25rem 0 .5rem; }
+p { margin: 0 0 .75rem; }
+a { color: var(--link); }
+body.dunkel { background: var(--kohle); }
+body.dunkel main.schmal .karte { border-color: var(--gold); border-top: 4px solid var(--gold); }
+.logo { display: block; max-width: 150px; height: auto; margin: 0 auto 1rem; }
+header.kopf .logo { max-width: none; height: 34px; width: auto; margin: 0; }
+.lade { padding: 2rem; color: var(--leise); }
+.leise { color: var(--leise); }
+.klein { font-size: .875rem; }
+.rechts { text-align: right; }
+.zahl { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+header.kopf { background: var(--schwarz); border-bottom: 3px solid var(--gold); color: #fff; }
+header.kopf .innen { max-width: 1180px; margin: 0 auto; padding: .6rem 16px; display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; align-items: center; }
+header.kopf .marke { font-family: var(--schrift-marke); font-size: 1.15rem; color: var(--gold); margin-right: auto; display: flex; align-items: center; gap: .6rem; }
+header.kopf nav { display: flex; flex-wrap: wrap; gap: .25rem; }
+header.kopf nav a { padding: .35rem .7rem; border-radius: 999px; text-decoration: none; color: #fff; }
+header.kopf nav a:hover { color: var(--gold); }
+header.kopf nav a.aktiv, header.kopf nav a.aktiv:hover { background: var(--gold); color: #111; font-weight: 600; }
+header.kopf .wer { font-size: .875rem; color: #cfc8b4; }
+main { max-width: 1180px; margin: 0 auto; padding: 1.25rem 16px 4rem; }
+main.schmal { max-width: 440px; padding-top: 3rem; }
+
+.karte { background: var(--flaeche); border: 1px solid var(--linie); border-radius: var(--radius); padding: 1.1rem 1.25rem; margin: 0 0 1rem; }
+.karte > :last-child { margin-bottom: 0; }
+.schritt-kopf { display: flex; align-items: baseline; gap: .6rem; margin-bottom: .75rem; }
+.schritt-kopf h2 { margin: 0; }
+.nummer { display: inline-grid; place-items: center; width: 1.6rem; height: 1.6rem; border-radius: 50%; background: var(--linie); font-weight: 700; font-size: .875rem; flex: none; }
+.erledigt .nummer { background: var(--gut); color: #fff; }
+.offen .nummer { background: var(--gold); color: #111; }
+
+label { display: block; font-weight: 600; font-size: .875rem; margin: 0 0 .25rem; }
+input[type=text], input[type=email], input[type=password], input[type=month], input[type=number], select, textarea {
+  width: 100%; padding: .5rem .6rem; border: 1px solid var(--feld-rand); border-radius: 6px; background: var(--feld-bg); color: var(--text); font: inherit;
+}
+input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible { outline: 3px solid var(--gold); outline-offset: 1px; }
+.feld { margin: 0 0 .85rem; }
+.reihe { display: flex; flex-wrap: wrap; gap: .75rem; align-items: flex-end; }
+.reihe > .feld { flex: 1 1 160px; margin: 0; }
+.reihe > .fest { flex: 0 0 auto; }
+.knoepfe { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+button { font: inherit; padding: .5rem .9rem; border-radius: 6px; border: 1px solid var(--feld-rand); background: var(--knopf-bg); color: var(--text); cursor: pointer; }
+button:hover { background: var(--knopf-hover); }
+button.haupt { background: var(--akzent); border-color: var(--akzent); color: var(--akzent-text); font-weight: 600; }
+button.haupt:hover { background: #a88c47; border-color: #a88c47; }
+button.gefahr { border-color: var(--fehler); color: var(--fehler); }
+button.thema { border-color: #55503f; background: transparent; color: #fff; padding: .3rem .65rem; font-size: .875rem; }
+button.thema:hover { background: #222; color: var(--gold); }
+body.dunkel .thema-zeile { text-align: center; margin-top: 1rem; }
+h2.zwischen { margin-top: 1.75rem; padding-top: 1rem; border-top: 2px solid var(--gold); }
+details.karte > summary { cursor: pointer; }
+details.karte[open] > summary { margin-bottom: .75rem; }
+fieldset.einordnen { min-width: 0; }
+button.link { border: 0; background: none; padding: 0; color: var(--link); text-decoration: underline; }
+button.mini { padding: .15rem .5rem; font-size: .8125rem; }
+button:disabled { opacity: .55; cursor: not-allowed; }
+
+.meldung { border-radius: 6px; padding: .6rem .8rem; margin: 0 0 .75rem; border: 1px solid; }
+.meldung.fehler { background: var(--fehler-hell); border-color: var(--fehler-rand); color: var(--fehler); }
+.meldung.warn { background: var(--warn-hell); border-color: var(--warn-rand); color: var(--warn); }
+.meldung.gut { background: var(--gut-hell); border-color: var(--gut-rand); color: var(--gut); }
+.meldung.info { background: var(--gold-hell); border-color: var(--info-rand); color: var(--info-text); }
+.meldung ul { margin: .25rem 0 0; padding-left: 1.2rem; }
+.marke-status { display: inline-block; padding: .1rem .55rem; border-radius: 999px; font-size: .8125rem; font-weight: 600; }
+.marke-status.entwurf { background: var(--warn-hell); color: var(--warn); }
+.marke-status.geprueft { background: var(--gold-hell); color: var(--link); }
+.marke-status.freigegeben { background: var(--gut-hell); color: var(--gut); }
+
+.tabelle-rahmen { overflow-x: auto; margin: 0 0 1rem; }
+table { border-collapse: collapse; width: 100%; font-size: .9375rem; }
+th, td { padding: .4rem .6rem; border-bottom: 1px solid var(--linie); text-align: left; vertical-align: top; }
+th { font-size: .8125rem; color: var(--leise); font-weight: 600; white-space: nowrap; }
+tfoot td { font-weight: 700; border-top: 2px solid var(--text); border-bottom: 0; }
+td .hinweis { display: block; font-size: .8125rem; color: var(--warn); }
+.kennzahlen { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: .75rem; margin: 0 0 1rem; }
+.kennzahl { border: 1px solid var(--linie); border-radius: 6px; padding: .6rem .75rem; }
+.kennzahl .name { font-size: .8125rem; color: var(--leise); }
+.kennzahl .wert { font-size: 1.2rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.kennzahlen.gross .kennzahl .wert { font-size: 1.45rem; }
+.kennzahl.tasche { background: var(--gold); border-color: var(--gold); color: #111; }
+.kennzahl.tasche .name { color: #2a2414; font-weight: 600; }
+.kennzahl.gut .wert { color: var(--gut); }
+.kennzahl.schlecht .wert { color: var(--fehler); }
+h4.gruppe + .tabelle-rahmen td:first-child { min-width: 11rem; }
+h4.gruppe { font-family: var(--schrift-titel); font-size: 1.05rem; margin: 1.25rem 0 .4rem; padding-bottom: .25rem; border-bottom: 2px solid var(--gold); }
+th.tasche, td.tasche { background: var(--gold-hell); font-weight: 700; font-size: 1.05em; border-left: 2px solid var(--gold); }
+th.tasche { color: var(--text); }
+td.neben, th.neben { color: var(--leise); }
+details.details-rechnung { margin-top: 1.5rem; border-top: 1px solid var(--linie); padding-top: .9rem; }
+details.details-rechnung > summary { cursor: pointer; margin-bottom: .9rem; }
+tbody tr:hover td { background: rgba(186, 159, 92, .08); }
+tbody tr:hover td.tasche { background: var(--gold-hell); }
+.pruef { list-style: none; padding: 0; margin: 0 0 1rem; }
+.pruef li::before { content: "✓ "; color: var(--gut); font-weight: 700; }
+.pruef li.nein::before { content: "✗ "; color: var(--fehler); }
+
+dialog { border: 1px solid var(--linie); border-radius: var(--radius); padding: 1.25rem; width: min(620px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto; background: var(--flaeche); color: var(--text); }
+dialog::backdrop { background: rgba(20, 20, 20, .45); }
+.einordnen { border: 1px solid var(--linie); border-radius: 6px; padding: .75rem; margin: 0 0 .75rem; }
+.einordnen legend { font-weight: 700; padding: 0 .35rem; }
+.wahl { display: flex; gap: 1.25rem; margin: 0 0 .6rem; }
+.wahl label { font-weight: 400; display: flex; gap: .35rem; align-items: center; margin: 0; font-size: 1rem; }
+
+#druck { display: none; }
+
+@media print {
+  @page { size: A4 portrait; margin: 14mm 12mm; }
+  :root, :root[data-thema] { --bg: #fff; --flaeche: #fff; --text: #000; --leise: #333; --linie: #777; --warn: #5c3c00; color-scheme: light; }
+  body, body.dunkel { background: #fff; color: #000; font-size: 10.5pt; }
+  header.kopf, main > :not(#druck), dialog { display: none !important; }
+  main { max-width: none; padding: 0; }
+  #druck { display: block; }
+  #druck .seite { break-after: page; }
+  #druck .seite:last-child { break-after: auto; }
+  #druck * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  #druck .unterzeile { color: #333; margin-bottom: 4mm; }
+  #druck .seite > .tabelle-rahmen td:first-child { min-width: 46mm; }
+  #druck td .hinweis { font-size: 8pt; color: #5c3c00; }
+  #druck th { color: #000; border-bottom: 1pt solid #000; }
+  #druck th.tasche, #druck td.tasche { background: #f4eedd; font-weight: 700; font-size: 11pt; border-left: 1.2pt solid #ba9f5c; }
+  #druck tfoot td { border-top: 1pt solid #000; }
+  #druck td.neben, #druck th.neben { color: #000; }
+  #druck .druck-kennzahlen { display: flex; gap: 4mm; margin: 2mm 0 5mm; }
+  #druck .druck-kennzahlen div { flex: 1; border: .6pt solid #777; border-radius: 2mm; padding: 2.5mm 3mm; }
+  #druck .druck-kennzahlen div.tasche { background: #ba9f5c; border-color: #ba9f5c; }
+  #druck .druck-kennzahlen span { display: block; font-size: 8.5pt; }
+  #druck .druck-kennzahlen strong { font-size: 14pt; }
+  #druck .pruef-ok { font-weight: 700; margin-top: 4mm; }
+  #druck .pruef-fehler { font-weight: 700; margin-top: 4mm; border: 1.5pt solid #000; padding: 2mm; }
+  #druck .taschenliste { columns: 2; column-gap: 8mm; }
+  #druck .taschenliste .block { break-inside: avoid-column; margin-bottom: 4mm; }
+  #druck .taschenliste h2 { margin-top: 0; }
+  #druck .taschenliste td, #druck .taschenliste th { padding: 1.3mm 2mm; }
+  #druck .kasten { display: inline-block; width: 3.6mm; height: 3.6mm; border: .7pt solid #000; vertical-align: middle; }
+  #druck th.unterschrift, #druck td.unterschrift { width: 42mm; min-width: 42mm; }
+  #druck h1 { font-size: 16pt; margin-bottom: 2mm; border-bottom: 2pt solid #ba9f5c; padding-bottom: 1.5mm; }
+  #druck h2 { font-size: 12pt; margin: 5mm 0 2mm; }
+  #druck table { font-size: 9.5pt; }
+  #druck th, #druck td { padding: 1.6mm 2mm; border-bottom: .3pt solid #777; }
+  #druck tr { break-inside: avoid; }
+  #druck td.unterschrift { width: 42mm; min-width: 42mm; }
+  #druck .zeile-hoch td { height: 9mm; vertical-align: bottom; }
+  #druck .felder { display: flex; gap: 10mm; margin-top: 14mm; }
+  #druck .felder div { flex: 1; border-top: .5pt solid #000; padding-top: 1.5mm; font-size: 9pt; }
+  #druck ul { margin: 0; padding-left: 5mm; }
+}
+/* Handy: große Tippflächen, Knöpfe über die ganze Breite, Tabellen wischbar */
+.tabelle-rahmen { -webkit-overflow-scrolling: touch; }
+.tabelle-rahmen table input[type=text], .tabelle-rahmen table select { min-width: 7.5rem; }
+@media (max-width: 640px) {
+  h1 { font-size: 1.3rem; }
+  main { padding: 1rem 12px 4rem; }
+  .karte { padding: .9rem; }
+  header.kopf .innen { padding: .5rem 12px; gap: .35rem .75rem; }
+  header.kopf .marke { font-size: 1rem; flex: 1 1 100%; }
+  header.kopf nav { flex: 1 1 100%; gap: .15rem; }
+  header.kopf nav a { padding: .5rem .7rem; }
+  button, input[type=text], input[type=email], input[type=password], input[type=month], select { min-height: 44px; }
+  button.mini { min-height: 36px; }
+  input[type=checkbox], input[type=radio] { width: 1.25rem; height: 1.25rem; }
+  .knoepfe > button { flex: 1 1 auto; }
+  .reihe > .fest { flex: 1 1 100%; }
+  .reihe > .fest > button { width: 100%; }
+  .kennzahlen { grid-template-columns: 1fr 1fr; gap: .5rem; }
+  .kennzahl .wert { font-size: 1.05rem; }
+  table { font-size: .875rem; }
+  th, td { padding: .4rem .45rem; }
+  .wahl { flex-direction: column; gap: .5rem; }
+  dialog { padding: 1rem; }
+  /* erste Spalte bleibt beim Wischen stehen, damit man weiß, in welcher Zeile man ist */
+  main > section .tabelle-rahmen td:first-child, main > section .tabelle-rahmen th:first-child { position: sticky; left: 0; background: var(--flaeche); max-width: 9.5rem; }
+}

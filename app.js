@@ -1,0 +1,1200 @@
+// Oberfläche der Trinkgeld-App. Statische Seite, spricht per fetch mit der Apps-Script-API.
+// Jede Berechtigung wird auf dem Server geprüft; die Oberfläche blendet nur aus, was man ohnehin nicht darf.
+(function () {
+  'use strict';
+
+  var TG = window.TG, KONFIG = window.TG_KONFIG || {};
+  var RANG = { user: 1, admin: 2, superadmin: 3 };
+  var ROLLEN = { user: 'User', admin: 'Admin', superadmin: 'Superadmin' };
+  var MONATE = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+  var STATUS = { entwurf: 'Entwurf', geprueft: 'geprüft', freigegeben: 'freigegeben' };
+
+  var zustand = { token: null, benutzer: null };
+  try { zustand.token = sessionStorage.getItem('tg_token'); } catch (e) { /* ohne Speicher: Anmeldung gilt bis zum Neuladen */ }
+
+  // ------------------------------------------------------------ Hell/Dunkel: folgt dem Gerät, per Knopf umschaltbar
+  var wurzel = document.documentElement;
+  function istDunkel() {
+    var t = wurzel.getAttribute('data-thema');
+    if (t) return t === 'dunkel';
+    return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  }
+  try { var gemerkt = localStorage.getItem('tg_thema'); if (gemerkt === 'hell' || gemerkt === 'dunkel') wurzel.setAttribute('data-thema', gemerkt); } catch (e) { /* ohne Speicher gilt die Geräteeinstellung */ }
+  function themaKnopf() {
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = 'thema';
+    function beschrifte() { b.textContent = istDunkel() ? '☀ Hell' : '☾ Dunkel'; b.setAttribute('aria-label', istDunkel() ? 'Auf helle Ansicht umschalten' : 'Auf dunkle Ansicht umschalten'); }
+    b.addEventListener('click', function () {
+      var neu = istDunkel() ? 'hell' : 'dunkel';
+      wurzel.setAttribute('data-thema', neu);
+      try { localStorage.setItem('tg_thema', neu); } catch (e) { /* egal */ }
+      beschrifte();
+    });
+    beschrifte();
+    return b;
+  }
+
+  // ------------------------------------------------------------ DOM-Hilfen (kein innerHTML, alles als Text)
+  function h(tag, props) {
+    var el = document.createElement(tag);
+    Object.keys(props || {}).forEach(function (k) {
+      var v = props[k];
+      if (v === null || v === undefined || v === false) return;
+      if (k === 'class') el.className = v;
+      else if (k === 'text') el.textContent = v;
+      else if (k.slice(0, 2) === 'on') el.addEventListener(k.slice(2), v);
+      else if (k === 'value') el.value = v;
+      else if (k === 'checked' || k === 'disabled' || k === 'selected' || k === 'required') el[k] = !!v;
+      else el.setAttribute(k, v === true ? '' : v);
+    });
+    for (var i = 2; i < arguments.length; i++) haenge(el, arguments[i]);
+    return el;
+  }
+  function haenge(el, kind) {
+    if (kind === null || kind === undefined || kind === false) return;
+    if (Array.isArray(kind)) { kind.forEach(function (k) { haenge(el, k); }); return; }
+    el.appendChild(typeof kind === 'string' || typeof kind === 'number' ? document.createTextNode(String(kind)) : kind);
+  }
+  function leere(el) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
+  var zaehler = 0;
+  function feld(titel, eingabe, hilfe) {
+    var id = 'f' + (++zaehler);
+    eingabe.id = id;
+    return h('div', { class: 'feld' }, h('label', { for: id, text: titel }), eingabe, hilfe ? h('div', { class: 'klein leise', text: hilfe }) : null);
+  }
+  function auswahl(optionen, wert, leerText) {
+    var s = h('select', {});
+    if (leerText !== undefined) s.appendChild(h('option', { value: '', text: leerText }));
+    optionen.forEach(function (o) { s.appendChild(h('option', { value: o[0], text: o[1], selected: String(o[0]) === String(wert) })); });
+    return s;
+  }
+  function meldung(art, inhalt) { return h('div', { class: 'meldung ' + art, role: art === 'fehler' ? 'alert' : 'status' }, inhalt); }
+  function kl(k) { return k ? (((k.zahl ? 'zahl ' : '') + (k.klasse || '')).trim() || null) : null; }
+  function tabelle(kopf, zeilen, fuss) {
+    return h('div', { class: 'tabelle-rahmen' }, h('table', {},
+      h('thead', {}, h('tr', {}, kopf.map(function (k) { return h('th', { class: kl(k), text: k.t }); }))),
+      h('tbody', {}, zeilen.map(function (z) {
+        return h('tr', {}, z.map(function (w, i) { return h('td', { class: kl(kopf[i]) }, w); }));
+      })),
+      fuss ? h('tfoot', {}, h('tr', {}, fuss.map(function (w, i) { return h('td', { class: kl(kopf[i]) }, w); }))) : null));
+  }
+
+  // ------------------------------------------------------------ Formatierung
+  function tausender(s) { return s.replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
+  function euro(cent) {
+    var neg = cent < 0; cent = Math.abs(cent);
+    var c = cent % 100;
+    return (neg ? '−' : '') + tausender(String(Math.floor(cent / 100))) + ',' + (c < 10 ? '0' : '') + c + ' €';
+  }
+  function euroB(bruch, stellen) {
+    var t = TG.Bruch.von(bruch).durch(100).alsText(stellen === undefined ? 2 : stellen).replace('-', '−');
+    var teile = t.split(',');
+    return tausender(teile[0]) + (teile[1] ? ',' + teile[1] : '') + ' €';
+  }
+  function zahlB(bruch, stellen) { return TG.Bruch.von(bruch).alsText(stellen).replace('-', '−'); }
+  function std(min) { return TG.Zeit.textAusMinuten(min); }
+  function prozent(bp) { return String(bp / 100).replace('.', ',') + ' %'; }
+  function monatName(m) { return MONATE[parseInt(m.slice(5), 10) - 1] + ' ' + m.slice(0, 4); }
+  function zeit(ms) {
+    if (!ms) return '';
+    return new Date(ms).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' });
+  }
+  function aktuellerMonat() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
+  function vormonat() { var d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
+  // "14.385,22" -> 1438522. Gibt null zurück, wenn es kein Betrag ist.
+  function centAusText(t) {
+    t = String(t).trim().replace(/\s|€/g, '');
+    var m = /^(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?$/.exec(t);
+    if (!m) return null;
+    var cent = parseInt(m[1].replace(/\./g, ''), 10) * 100 + (m[2] ? parseInt((m[2] + '0').slice(0, 2), 10) : 0);
+    return Number.isSafeInteger(cent) ? cent : null;
+  }
+  // "40:00", "-1:30", "8" -> Minuten
+  function minutenAusEingabe(t, mitVorzeichen) {
+    t = String(t).trim().replace('−', '-');
+    var neg = false;
+    if (t.charAt(0) === '-' || t.charAt(0) === '+') { neg = t.charAt(0) === '-'; t = t.slice(1); }
+    if (neg && !mitVorzeichen) return null;
+    if (/^\d{1,4}$/.test(t)) t += ':00';
+    var m = TG.Zeit.minutenAusText(t);
+    return m === null ? null : (neg ? -m : m);
+  }
+
+  // ------------------------------------------------------------ API
+  function ApiFehler(f) { this.code = f.code; this.message = f.text; this.daten = f.daten; }
+  ApiFehler.prototype = Object.create(Error.prototype);
+
+  function api(aktion, daten) {
+    if (!KONFIG.apiUrl) return Promise.reject(new ApiFehler({ code: 'konfig', text: 'Die Adresse der API fehlt in config.js.' }));
+    return fetch(KONFIG.apiUrl, {
+      method: 'POST', redirect: 'follow', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // vermeidet die CORS-Voranfrage bei Apps Script
+      body: JSON.stringify({ aktion: aktion, daten: daten || {}, token: zustand.token })
+    }).then(function (r) {
+      if (!r.ok) throw new ApiFehler({ code: 'netz', text: 'Der Server antwortet nicht (' + r.status + ').' });
+      return r.json();
+    }, function () {
+      throw new ApiFehler({ code: 'netz', text: 'Keine Verbindung zum Server.' });
+    }).then(function (j) {
+      if (j.ok) return j.daten;
+      if (j.fehler.code === 'nicht_angemeldet' && zustand.token) { vergissAnmeldung(); zeige(); }
+      throw new ApiFehler(j.fehler);
+    });
+  }
+  function merkeAnmeldung(token, benutzer) {
+    zustand.token = token; zustand.benutzer = benutzer;
+    try { sessionStorage.setItem('tg_token', token); } catch (e) { /* egal */ }
+  }
+  function vergissAnmeldung() {
+    zustand.token = null; zustand.benutzer = null;
+    try { sessionStorage.removeItem('tg_token'); } catch (e) { /* egal */ }
+  }
+  function darf(rolle) { return zustand.benutzer && RANG[zustand.benutzer.rolle] >= RANG[rolle]; }
+
+  // Knopf, der während des Aufrufs gesperrt ist und Fehler in "ziel" anzeigt
+  function knopf(text, klasse, ziel, tun) {
+    var b = h('button', { type: 'button', class: klasse || null, text: text });
+    b.addEventListener('click', function () {
+      if (ziel) leere(ziel);
+      b.disabled = true;
+      Promise.resolve().then(tun).catch(function (e) {
+        if (ziel) ziel.appendChild(meldung('fehler', e.message || 'Unbekannter Fehler.'));
+        else window.alert(e.message);
+      }).then(function () { b.disabled = false; });
+    });
+    return b;
+  }
+  function formular(ziel, tun, kinder) {
+    var f = h('form', { novalidate: true }, kinder);
+    f.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      leere(ziel);
+      var knoepfe = f.querySelectorAll('button');
+      knoepfe.forEach(function (b) { b.disabled = true; });
+      Promise.resolve().then(tun).catch(function (e) { ziel.appendChild(meldung('fehler', e.message || 'Unbekannter Fehler.')); })
+        .then(function () { knoepfe.forEach(function (b) { b.disabled = false; }); });
+    });
+    return f;
+  }
+  function dialog(titel, baue) {
+    var d = h('dialog', {});
+    var zu = function () { d.close(); d.remove(); };
+    var fehler = h('div', {});
+    d.appendChild(h('h2', { text: titel }));
+    d.appendChild(baue(zu, fehler));
+    d.addEventListener('cancel', function () { d.remove(); });
+    document.body.appendChild(d);
+    d.showModal();
+    return d;
+  }
+
+  // ------------------------------------------------------------ Rahmen und Wegweiser
+  var app = document.getElementById('app');
+
+  function rahmen(inhalt, schmal) {
+    leere(app);
+    document.body.className = zustand.benutzer ? '' : 'dunkel';
+    if (zustand.benutzer) {
+      var weg = location.hash.replace(/^#\/?/, '').split('/')[0];
+      var eintrag = function (ziel, text) { return h('a', { href: '#/' + ziel, class: (weg === ziel || (ziel === '' && weg === 'monat')) ? 'aktiv' : null, text: text }); };
+      app.appendChild(h('header', { class: 'kopf' }, h('div', { class: 'innen' },
+        h('span', { class: 'marke' }, KONFIG.logo ? h('img', { class: 'logo', src: KONFIG.logo, alt: '' }) : null, 'Trinkgeld · ' + (KONFIG.betrieb || '')),
+        h('nav', {}, eintrag('', 'Abrechnungen'), darf('admin') ? eintrag('mitarbeiter', 'Mitarbeiter') : null,
+          darf('superadmin') ? [eintrag('einstellungen', 'Einstellungen'), eintrag('benutzer', 'Benutzer'), eintrag('protokoll', 'Protokoll')] : null,
+          eintrag('konto', 'Konto')),
+        h('span', { class: 'wer', text: zustand.benutzer.name + ' (' + ROLLEN[zustand.benutzer.rolle] + ')' }), themaKnopf())));
+    }
+    var main = h('main', { class: schmal ? 'schmal' : null }, inhalt, zustand.benutzer ? null : h('div', { class: 'thema-zeile' }, themaKnopf()));
+    app.appendChild(main);
+    return main;
+  }
+  function ladeSeite(titel) { return rahmen([h('h1', { text: titel }), h('p', { class: 'leise', text: 'Wird geladen …' })]); }
+  function fehlerSeite(titel, e) { rahmen([h('h1', { text: titel }), meldung('fehler', e.message)]); }
+
+  var SEITEN = {};
+  function zeige() {
+    var hash = location.hash.replace(/^#\/?/, '');
+    var teile = hash.split('?')[0].split('/');
+    if (teile[0] === 'passwort') return seitePasswortSetzen(hash);
+    if (teile[0] === 'vergessen') return seiteVergessen();
+    if (!zustand.token) return seiteAnmelden();
+    if (!zustand.benutzer) {
+      rahmen(h('p', { class: 'lade', text: 'Wird geladen …' }));
+      return api('ich').then(function (d) { zustand.benutzer = d.benutzer; zeige(); }, function (e) {
+        if (e.code !== 'nicht_angemeldet') rahmen(meldung('fehler', e.message), true);
+      });
+    }
+    var seite = SEITEN[teile[0]] || SEITEN[''];
+    seite(teile.slice(1));
+  }
+  window.addEventListener('hashchange', zeige);
+
+  // ------------------------------------------------------------ Anmeldung
+  function seiteAnmelden() {
+    var fehler = h('div', {});
+    var email = h('input', { type: 'email', autocomplete: 'username', required: true });
+    var pw = h('input', { type: 'password', autocomplete: 'current-password', required: true });
+    rahmen(h('div', { class: 'karte' },
+      KONFIG.logo ? h('img', { class: 'logo', src: KONFIG.logo, alt: KONFIG.betrieb || '' }) : null,
+      h('h1', { text: 'Trinkgeld' }), h('p', { class: 'leise', text: KONFIG.betrieb || '' }),
+      formular(fehler, function () {
+        return api('anmelden', { email: email.value, passwort: pw.value }).then(function (d) {
+          merkeAnmeldung(d.token, d.benutzer);
+          zeige();
+        });
+      }, [fehler, feld('E-Mail', email), feld('Passwort', pw),
+        h('div', { class: 'knoepfe' }, h('button', { type: 'submit', class: 'haupt', text: 'Anmelden' })),
+        h('p', { class: 'klein' }, h('a', { href: '#/vergessen', text: 'Passwort vergessen?' }))])), true);
+    email.focus();
+  }
+
+  function seiteVergessen() {
+    var fehler = h('div', {});
+    var email = h('input', { type: 'email', autocomplete: 'username', required: true });
+    var karte = h('div', { class: 'karte' });
+    karte.appendChild(h('h1', { text: 'Passwort vergessen' }));
+    karte.appendChild(formular(fehler, function () {
+      return api('passwortVergessen', { email: email.value }).then(function () {
+        leere(karte);
+        karte.appendChild(h('h1', { text: 'Passwort vergessen' }));
+        karte.appendChild(meldung('info', 'Wenn es zu dieser Adresse ein Konto gibt, ist jetzt eine Mail mit einem Link unterwegs. Der Link gilt 1 Stunde.'));
+        karte.appendChild(h('p', {}, h('a', { href: '#/', text: 'Zur Anmeldung' })));
+      });
+    }, [fehler, feld('E-Mail', email),
+      h('div', { class: 'knoepfe' }, h('button', { type: 'submit', class: 'haupt', text: 'Link schicken' })),
+      h('p', { class: 'klein' }, h('a', { href: '#/', text: 'Zurück zur Anmeldung' }))]));
+    rahmen(karte, true);
+  }
+
+  var linkToken = null;
+  function seitePasswortSetzen(hash) {
+    var m = /[?&]token=([0-9a-f]+)/.exec(hash);
+    if (m) {
+      linkToken = m[1];
+      // Token aus Adresszeile und Verlauf nehmen
+      history.replaceState(null, '', location.pathname + '#/passwort');
+    }
+    vergissAnmeldung();
+    var fehler = h('div', {});
+    var pw1 = h('input', { type: 'password', autocomplete: 'new-password', required: true });
+    var pw2 = h('input', { type: 'password', autocomplete: 'new-password', required: true });
+    var karte = h('div', { class: 'karte' }, h('h1', { text: 'Passwort festlegen' }));
+    if (!linkToken) {
+      karte.appendChild(meldung('fehler', 'Der Link ist unvollständig. Bitte den Link aus der Mail noch einmal öffnen.'));
+      karte.appendChild(h('p', {}, h('a', { href: '#/', text: 'Zur Anmeldung' })));
+    } else {
+      karte.appendChild(formular(fehler, function () {
+        if (pw1.value !== pw2.value) throw new Error('Die beiden Passwörter sind nicht gleich.');
+        return api('passwortSetzen', { token: linkToken, passwort: pw1.value }).then(function () {
+          linkToken = null;
+          leere(karte);
+          karte.appendChild(h('h1', { text: 'Passwort festgelegt' }));
+          karte.appendChild(meldung('gut', 'Das Passwort ist gespeichert. Du kannst dich jetzt anmelden.'));
+          karte.appendChild(h('p', {}, h('a', { href: '#/', text: 'Zur Anmeldung' })));
+        });
+      }, [fehler, feld('Neues Passwort', pw1, 'Mindestens 12 Zeichen. Am besten ein Satz oder ein Passwort aus dem Passwortmanager.'),
+        feld('Passwort wiederholen', pw2),
+        h('div', { class: 'knoepfe' }, h('button', { type: 'submit', class: 'haupt', text: 'Speichern' }))]));
+    }
+    rahmen(karte, true);
+  }
+
+  SEITEN.konto = function () {
+    var fehler = h('div', {}), alt = h('input', { type: 'password', autocomplete: 'current-password' });
+    var pw1 = h('input', { type: 'password', autocomplete: 'new-password' }), pw2 = h('input', { type: 'password', autocomplete: 'new-password' });
+    var aus = h('div', {});
+    rahmen([h('h1', { text: 'Konto' }),
+      h('div', { class: 'karte' }, h('p', {}, zustand.benutzer.name + ' · ' + zustand.benutzer.email + ' · ' + ROLLEN[zustand.benutzer.rolle]), aus,
+        h('div', { class: 'knoepfe' }, knopf('Abmelden', '', aus, function () {
+          return api('abmelden').catch(function () {}).then(function () { vergissAnmeldung(); location.hash = '#/'; zeige(); });
+        }))),
+      h('div', { class: 'karte' }, h('h2', { text: 'Passwort ändern' }), formular(fehler, function () {
+        if (pw1.value !== pw2.value) throw new Error('Die beiden neuen Passwörter sind nicht gleich.');
+        return api('passwortAendern', { altesPasswort: alt.value, neuesPasswort: pw1.value }).then(function (d) {
+          merkeAnmeldung(d.token, zustand.benutzer);
+          alt.value = pw1.value = pw2.value = '';
+          fehler.appendChild(meldung('gut', 'Das Passwort ist geändert. Andere Sitzungen wurden beendet.'));
+        });
+      }, [fehler, feld('Bisheriges Passwort', alt), feld('Neues Passwort', pw1, 'Mindestens 12 Zeichen.'), feld('Neues Passwort wiederholen', pw2),
+        h('div', { class: 'knoepfe' }, h('button', { type: 'submit', class: 'haupt', text: 'Passwort ändern' }))]))]);
+  };
+
+  // ------------------------------------------------------------ Übersicht
+  SEITEN[''] = function () {
+    ladeSeite('Abrechnungen');
+    api('abrechnungListe').then(function (d) {
+      var fehler = h('div', {});
+      var monat = h('input', { type: 'month', value: vormonat(), required: true });
+      rahmen([h('h1', { text: 'Abrechnungen' }),
+        h('div', { class: 'karte' }, h('h2', { text: 'Neuen Monat anlegen' }), formular(fehler, function () {
+          return api('abrechnungAnlegen', { monat: monat.value }).then(function (r) { location.hash = '#/monat/' + r.monat; });
+        }, [fehler, h('div', { class: 'reihe' }, feld('Monat', monat),
+          h('div', { class: 'fest' }, h('button', { type: 'submit', class: 'haupt', text: 'Anlegen' })))])),
+        h('div', { class: 'karte' }, h('h2', { text: 'Vorhandene Monate' }),
+          d.abrechnungen.length ? tabelle([{ t: 'Monat' }, { t: 'Status' }, { t: 'Trinkgeld', zahl: true }, { t: 'erstellt von' }, { t: 'freigegeben von' }],
+            d.abrechnungen.map(function (a) {
+              return [h('a', { href: '#/monat/' + a.monat, text: monatName(a.monat) }), h('span', { class: 'marke-status ' + a.status, text: STATUS[a.status] }),
+                a.gesamtsummeCent === null ? '–' : euro(a.gesamtsummeCent), a.erstelltVon, a.freigegebenVon || '–'];
+            })) : h('p', { class: 'leise', text: 'Noch keine Abrechnung angelegt.' }))]);
+    }, function (e) { fehlerSeite('Abrechnungen', e); });
+  };
+
+  // ------------------------------------------------------------ Monat
+  SEITEN.monat = function (teile) {
+    var monat = teile[0];
+    if (!/^\d{4}-\d{2}$/.test(monat || '')) { location.hash = '#/'; return; }
+    var titel = 'Trinkgeld ' + monatName(monat);
+    ladeSeite(titel);
+    api('abrechnungLies', { monat: monat }).then(function (d) { baueMonat(monat, d); }, function (e) { fehlerSeite(titel, e); });
+  };
+
+  function schritt(nr, titel, zustandKlasse, inhalt) {
+    return h('section', { class: 'karte ' + (zustandKlasse || '') },
+      h('div', { class: 'schritt-kopf' }, h('span', { class: 'nummer', text: String(nr) }), h('h2', { text: titel })), inhalt);
+  }
+
+  function baueMonat(monat, d) {
+    var neu = function () { return api('abrechnungLies', { monat: monat }).then(function (x) { baueMonat(monat, x); }); };
+    var k = d.kopf, offen = k.status !== 'freigegeben', erg = d.ergebnis;
+    var teile = [];
+    teile.push(h('p', { class: 'klein' }, h('a', { href: '#/', text: '← alle Abrechnungen' })));
+    teile.push(h('h1', {}, 'Trinkgeld ' + monatName(monat) + ' ', h('span', { class: 'marke-status ' + k.status, text: STATUS[k.status] })));
+    teile.push(h('p', { class: 'leise klein', text: 'erstellt von ' + k.erstelltVonName + ' am ' + zeit(k.erstelltAm) +
+      (k.geprueftVonName ? ' · geprüft von ' + k.geprueftVonName + ' am ' + zeit(k.geprueftAm) : '') +
+      (k.freigegebenVonName ? ' · freigegeben von ' + k.freigegebenVonName + ' am ' + zeit(k.freigegebenAm) : '') }));
+    if (!offen) teile.push(meldung('info', 'Dieser Monat ist freigegeben und gesperrt. Angezeigt wird der gespeicherte Stand von der Freigabe.'));
+    (k.verlauf || []).forEach(function (v) {
+      teile.push(meldung('warn', 'Am ' + zeit(v.zeit) + ' von ' + v.vonName + ' wieder geöffnet. Begründung: ' + v.begruendung));
+    });
+
+    // ---- 1 Export
+    var f1 = h('div', {});
+    var datei = h('input', { type: 'file', accept: '.xlsx,.xls' });
+    var s1 = [f1];
+    if (d.import) {
+      s1.push(h('p', {}, 'Export eingelesen: ' + d.import.zeilen + ' Zeilen aus ' + d.import.quelle +
+        (d.import.handbearbeitet ? ' (von Hand bearbeitete Datei)' : '') + '.'));
+      if (d.import.warnungen.length) {
+        s1.push(meldung('warn', [h('strong', { text: d.import.warnungen.length + ' Auffälligkeit(en) im Export. Nichts wurde korrigiert:' }),
+          h('ul', {}, d.import.warnungen.map(function (w) { return h('li', { text: w.text }); }))]));
+      }
+    }
+    if (offen) {
+      s1.push(feld(d.import ? 'Anderen Export hochladen (ersetzt den bisherigen)' : 'Stundenexport des Monats (XLSX)', datei));
+      s1.push(h('div', { class: 'knoepfe' }, knopf('Hochladen', d.import ? '' : 'haupt', f1, function () {
+        if (!datei.files || !datei.files[0]) throw new Error('Bitte zuerst eine Datei auswählen.');
+        return datei.files[0].arrayBuffer().then(function (puffer) {
+          var wb = window.XLSX.read(puffer, { type: 'array' });
+          var tab = TG.Import.blattZuTabelle(wb.Sheets[wb.SheetNames[0]], window.XLSX);
+          TG.Import.lese(tab);   // schon hier prüfen: klare Meldung, bevor etwas gesendet wird
+          return api('importHochladen', { monat: monat, tabelle: tab });
+        }).then(neu);
+      })));
+    }
+    teile.push(schritt(1, 'Stundenexport', d.import ? 'erledigt' : 'offen', s1));
+
+    // ---- 2 Summe
+    var f2 = h('div', {});
+    var summe = h('input', { type: 'text', inputmode: 'decimal', value: k.gesamtsummeCent === null ? '' : euro(k.gesamtsummeCent).replace(' €', ''), placeholder: 'z. B. 14.385,22' });
+    teile.push(schritt(2, 'Gesamtsumme Trinkgeld', k.gesamtsummeCent !== null ? 'erledigt' : (d.import ? 'offen' : ''),
+      offen ? formular(f2, function () {
+        var cent = centAusText(summe.value);
+        if (cent === null || cent <= 0) throw new Error('Bitte einen Betrag in Euro eingeben, z. B. 14.385,22.');
+        return api('summeSetzen', { monat: monat, gesamtsummeCent: cent }).then(neu);
+      }, [f2, h('div', { class: 'reihe' }, feld('Gezählte Summe in Euro', summe),
+        h('div', { class: 'fest' }, h('button', { type: 'submit', class: k.gesamtsummeCent === null ? 'haupt' : null, text: 'Speichern' })))])
+        : h('p', { text: euro(k.gesamtsummeCent) })));
+
+    if (d.import && (offen || d.zusatz.sonderlisten.length || d.zusatz.topfZuschlaege.length)) teile.push(baueZusaetze(monat, d, offen, neu));
+
+    if (!erg) {
+      teile.push(meldung('info', d.grund || 'Es fehlen noch Angaben.'));
+      rahmen(teile);
+      return;
+    }
+
+    // ---- 3 Klärung
+    var abt = {}, ma = {};
+    d.stammdaten.einstellungen.abteilungen.forEach(function (a) { abt[a.id] = a; });
+    d.stammdaten.mitarbeiter.forEach(function (m) { ma[m.id] = m; });
+    var unbekannt = (erg.fehler.filter(function (x) { return x.code === 'unbekannte_mitarbeiter'; })[0] || {}).mitarbeiter || [];
+    var andere = erg.fehler.filter(function (x) { return x.code !== 'unbekannte_mitarbeiter'; });
+    if (!erg.ok || d.vorschlaege.length) {
+      var s3 = [];
+      if (andere.length) {
+        s3.push(meldung('fehler', [h('strong', { text: 'Die Berechnung ist gestoppt:' }),
+          h('ul', {}, andere.map(function (x) { return h('li', { text: x.text }); }))]));
+        s3.push(baueZuordnen(monat, andere, d, neu));
+      }
+      // Was schon vorgeschlagen ist, wird nicht noch einmal abgefragt
+      var vorgeschlagen = {};
+      d.vorschlaege.forEach(function (v) { vorgeschlagen[v.personalNr] = true; });
+      var nochOffen = unbekannt.filter(function (u) { return !vorgeschlagen[u.personalNr]; });
+      if (nochOffen.length && offen) s3.push(baueEinordnen(monat, nochOffen, d, abt, neu));
+      if (d.vorschlaege.length) s3.push(baueVorschlaege(monat, d, abt, ma, neu));
+      teile.push(schritt(3, 'Klären', 'offen', s3));
+    }
+    if (!erg.ok) { rahmen(teile); return; }
+
+    // ---- 4 Ergebnis: zuerst, was in die Taschen kommt; die Rechnung dahinter steht aufklappbar darunter
+    var kt = erg.kontrolle;
+    var s4 = [];
+    var pruefOk = kt.pruefungen.every(function (p) { return p.ok; });
+    if (!pruefOk) s4.push(meldung('fehler', 'Eine Kontrollsumme stimmt nicht. Bitte nicht auszahlen.'));
+    erg.warnungen.forEach(function (w) { s4.push(meldung('warn', w.text)); });
+    s4.push(h('div', { class: 'kennzahlen gross' },
+      kennzahl('Zu verteilen', euro(kt.zuVerteilenCent)),
+      kennzahl('In die Taschen', euro(kt.summeAuszahlungCent), 'tasche'),
+      kt.zuschussBetriebCent ? kennzahl('Zuschuss Betrieb', euro(kt.zuschussBetriebCent)) : kennzahl('Rest Trinkgeld', euro(kt.restTrinkgeldCent)),
+      kennzahl('Abzüge', euro(kt.summeAbzuegeCent)),
+      kennzahl('Kontrollsummen', pruefOk ? '✓ stimmen' : '✗ Fehler', pruefOk ? 'gut' : 'schlecht')));
+
+    var gruppen = taschenGruppen(erg, abt, ma);
+    s4.push(h('h3', { text: 'In die Taschen' }));
+    gruppen.forEach(function (g) {
+      s4.push(h('h4', { class: 'gruppe' }, g.abteilung.name, h('span', { class: 'leise', text: ' · ' + g.personen.length + ' Personen · ' + euro(g.summeCent) })));
+      s4.push(tabelle([{ t: 'Name' }, { t: 'Stunden', zahl: true }, { t: 'Trinkgeld exakt', zahl: true, klasse: 'neben' }, { t: 'gerundet', zahl: true, klasse: 'neben' }, { t: 'Abzug', zahl: true }, { t: 'In die Tasche', zahl: true, klasse: 'tasche' }, { t: '' }],
+        g.personen.map(function (x) {
+          var p = x.p, urlaub = p.sonderzeitTage && p.sonderzeitTage.Urlaub;
+          return [[p.name, x.hinweise.map(function (t) { return h('span', { class: 'hinweis', text: t }); })],
+            std(x.minuten), euroB(p.betragExaktCent, 2), euro(p.gerundetCent), p.abzugCent ? euro(p.abzugCent) : '–', euro(p.auszahlungCent),
+            offen ? h('button', { type: 'button', class: 'mini', text: 'Ändern', onclick: function () { dialogPerson(monat, p, d, abt, urlaub, neu); } }) : null];
+        }), ['Summe ' + g.abteilung.name, std(g.minuten), '', euro(g.gerundetCent), g.abzugCent ? euro(g.abzugCent) : '–', euro(g.summeCent), '']));
+    });
+    if (offen && darf('admin')) {
+      var ohne = d.stammdaten.mitarbeiter.filter(function (m) { return m.aktiv && !erg.personen.some(function (p) { return p.mitarbeiterId === m.id; }); });
+      if (ohne.length) {
+        var wahl = auswahl(ohne.map(function (m) { return [m.id, m.name]; }), '', '– Person wählen –');
+        s4.push(h('div', { class: 'reihe' }, feld('Person ohne Stunden im Export ergänzen (manueller Zuschlag)', wahl),
+          h('div', { class: 'fest' }, h('button', { type: 'button', text: 'Stunden eintragen', onclick: function () {
+            if (!wahl.value) return;
+            var m = ma[wahl.value];
+            dialogPerson(monat, { mitarbeiterId: m.id, name: m.name, abzugCent: 0, abzugKommentar: '' }, d, abt, 0, neu);
+          } }))));
+      }
+    }
+
+    // ---- Details: die Rechnung dahinter
+    var det = [];
+    det.push(h('div', { class: 'kennzahlen' },
+      kennzahl('Trinkgeld Monat', euro(kt.gesamtsummeCent)),
+      kt.summeSonderlistenCent ? kennzahl('Sonderlisten', euro(kt.summeSonderlistenCent)) : null,
+      kt.summeZuschlaegeCent ? kennzahl('Topf-Zuschläge', euro(kt.summeZuschlaegeCent)) : null,
+      kennzahl('Summe der exakten Beträge', euroB(kt.summeExaktCent)),
+      kennzahl('Summe gerundet', euro(kt.summeGerundetCent)),
+      kennzahl('Stunden laut Export', std(kt.minutenExport)),
+      kennzahl('Stunden in der Verteilung', std(kt.minutenVerteilung))));
+    det.push(h('ul', { class: 'pruef' }, kt.pruefungen.map(function (p) { return h('li', { class: p.ok ? null : 'nein', text: p.name }); })));
+    if (erg.hinweise.length) {
+      det.push(meldung('info', [h('strong', { text: 'Hinweise:' }), h('ul', {}, erg.hinweise.map(function (x) { return h('li', { text: x.text }); }))]));
+    }
+    if (kt.differenzen.length) {
+      det.push(h('h3', { text: 'Angewendete Regeln (erklären die Differenz zwischen Export und Verteilung)' }));
+      det.push(tabelle([{ t: 'Name' }, { t: 'Abteilung' }, { t: 'Regel' }, { t: 'Stunden', zahl: true }], kt.differenzen.map(function (x) {
+        return [x.name, abt[x.abteilung].name + (x.liste !== 'haupt' ? ' · ' + x.listeName : ''), x.text, (x.deltaMin > 0 ? '+' : '') + std(x.deltaMin).replace('-', '−')];
+      })));
+    }
+    var abtTabelle = function (a) {
+      return tabelle([{ t: 'Name' }, { t: 'Std. Export', zahl: true }, { t: 'Std. gewertet', zahl: true }, { t: 'Stufe', zahl: true }, { t: 'bew. Std.', zahl: true }, { t: 'Betrag exakt', zahl: true }],
+        a.zeilen.map(function (z) {
+          return [[z.name, z.regeln.map(function (r) { return h('span', { class: 'hinweis', text: r.text }); })],
+            std(z.minutenExport), std(z.minuten), z.faktorProzent + ' %', zahlB(TG.Bruch.von(z.bewerteteMinuten).durch(60), 2), euroB(z.betragCent, 4)];
+        }), ['Summe', '', std(a.summeMinuten), '', zahlB(TG.Bruch.von(a.summeBewerteteMinuten).durch(60), 2), euroB(a.summeBetragCent)]);
+    };
+    var abtTitel = function (a) {
+      return a.name + ' · ' + prozent(a.anteilBp) + ' · Topf ' + euroB(a.topfCent) + (a.zuschlagCent ? ' (inkl. Zuschlag ' + euro(a.zuschlagCent) + ')' : '') + ' · ' + euroB(a.satzCentJeStunde, 3) + ' je bewertete Stunde';
+    };
+    erg.abteilungen.forEach(function (a) {
+      det.push(h('h3', { text: abtTitel(a) }));
+      det.push(abtTabelle(a));
+    });
+    erg.sonderlisten.forEach(function (l) {
+      det.push(h('h2', { class: 'zwischen', text: l.name + ' · ' + tageText(l.tage) + ' · ' + euro(l.gesamtsummeCent) }));
+      l.abteilungen.forEach(function (a) {
+        if (!a.zeilen.length) return;
+        det.push(h('h3', { text: abtTitel(a) }));
+        det.push(abtTabelle(a));
+      });
+    });
+    if (erg.festeAnteile.length) {
+      det.push(h('h3', { text: 'Feste Anteile' }));
+      det.push(tabelle([{ t: 'Name' }, { t: 'Liste' }, { t: 'Anteil', zahl: true }, { t: 'Betrag exakt', zahl: true }], erg.festeAnteile.map(function (x) {
+        return [x.name, x.listeName, prozent(x.anteilBp), euroB(x.betragCent, 4)];
+      })));
+    }
+    s4.push(h('details', { class: 'details-rechnung' }, h('summary', {}, h('strong', { text: 'Rechnung im Detail' }),
+      h('span', { class: 'leise', text: ' · Töpfe, Stufen, bewertete Stunden, Regeln, Kontrollsummen' })), det));
+    teile.push(schritt(d.vorschlaege.length ? 4 : 3, 'Ergebnis prüfen', 'erledigt', s4));
+
+    // ---- 5 Freigabe
+    var f5 = h('div', {}), s5 = [f5];
+    if (k.status === 'entwurf') {
+      s5.push(h('p', { text: 'Wenn alles stimmt, markiert ein Admin die Abrechnung als geprüft. Danach gibt ein zweiter Admin sie frei (4-Augen-Prinzip).' }));
+      if (darf('admin')) s5.push(h('div', { class: 'knoepfe' }, knopf('Als geprüft markieren', 'haupt', f5, function () { return api('abrechnungPruefen', { monat: monat }).then(neu); })));
+    } else if (k.status === 'geprueft') {
+      var selbst = k.erstelltVon === zustand.benutzer.id;
+      s5.push(h('p', { text: selbst ? 'Du hast diese Abrechnung erstellt und kannst sie deshalb nicht selbst freigeben. Das muss ein anderer Admin tun.'
+        : 'Die Abrechnung ist geprüft. Mit der Freigabe wird der Monat gesperrt.' }));
+      if (darf('admin') && !selbst) s5.push(h('div', { class: 'knoepfe' }, knopf('Freigeben und sperren', 'haupt', f5, function () { return api('abrechnungFreigeben', { monat: monat }).then(neu, function (e) { return neu().then(function () { window.alert(e.message); }); }); })));
+    } else if (darf('superadmin')) {
+      var grund = h('input', { type: 'text', maxlength: '500' });
+      s5.push(h('div', { class: 'reihe' }, feld('Begründung für das Wiederöffnen', grund),
+        h('div', { class: 'fest' }, knopf('Wieder öffnen', 'gefahr', f5, function () { return api('abrechnungOeffnen', { monat: monat, begruendung: grund.value }).then(neu); }))));
+    }
+    s5.push(h('div', { class: 'knoepfe' },
+      h('button', { type: 'button', text: 'Drucken / als PDF speichern', onclick: function () { window.print(); } }),
+      knopf('XLSX für die Buchhaltung', '', f5, function () { return ladeXlsx(monat, d, abt, ma); })));
+    if (offen) s5.push(h('p', { class: 'klein leise', text: 'Ausdruck und XLSX tragen den Vermerk „' + STATUS[k.status] + '“, solange der Monat nicht freigegeben ist.' }));
+    teile.push(schritt(d.vorschlaege.length ? 5 : 4, 'Freigabe und Ausgabe', k.status === 'freigegeben' ? 'erledigt' : 'offen', s5));
+
+    teile.push(baueDruck(monat, d, abt, ma));
+    rahmen(teile);
+  }
+
+  function tageText(tage) { return tage.map(function (t) { return parseInt(t.slice(8), 10) + '.' + parseInt(t.slice(5, 7), 10) + '.'; }).join(', '); }
+  // "25, 26" oder "25.12., 26.12." -> ['2025-12-25', '2025-12-26'] im Monat der Abrechnung
+  function tageAusText(text, monat) {
+    var aus = [];
+    String(text).split(/[,;\s]+/).filter(Boolean).forEach(function (t) {
+      var m = /^(\d{1,2})\.?(?:(\d{1,2})\.?)?$/.exec(t);
+      if (!m) throw new Error('Tag nicht verstanden: „' + t + '“. Bitte Tage als Zahl eingeben, z. B. 25, 26.');
+      if (m[2] && parseInt(m[2], 10) !== parseInt(monat.slice(5), 10)) throw new Error('Der Tag ' + t + ' liegt nicht in diesem Monat.');
+      aus.push(monat + '-' + String(parseInt(m[1], 10)).padStart(2, '0'));
+    });
+    if (!aus.length) throw new Error('Bitte mindestens einen Tag angeben.');
+    return aus;
+  }
+  // Betrag mit Vorzeichen in Cent, null wenn ungültig
+  function centMitVorzeichen(t) {
+    t = String(t).trim().replace('−', '-');
+    var neg = t.charAt(0) === '-';
+    var c = centAusText(t.replace(/^[+-]/, ''));
+    return c === null ? null : (neg ? -c : c);
+  }
+
+  // Sonderlisten für einzelne Tage (z. B. Feiertage) und Zuschläge zu einzelnen Töpfen
+  function baueZusaetze(monat, d, offen, neu) {
+    var z = d.zusatz, est = d.stammdaten ? d.stammdaten.einstellungen : null, kinder = [], aus = h('div', {});
+    var aktiveAbt = est ? est.abteilungen.filter(function (a) { return a.aktiv; }) : [];
+    kinder.push(h('h3', { text: 'Eigene Listen für einzelne Tage' }));
+    kinder.push(h('p', { class: 'klein leise', text: 'Für Tage, deren Trinkgeld getrennt gezählt wird (z. B. Feiertage). Die Summe wird nur unter denen verteilt, die an diesen Tagen gearbeitet haben. Die Stunden dieser Tage zählen dann nicht in der Monatsliste, und die Summe gehört nicht in die Gesamtsumme oben.' }));
+    z.sonderlisten.forEach(function (l) {
+      var fName = h('input', { type: 'text', value: l.name, maxlength: '60', disabled: !offen });
+      var fTage = h('input', { type: 'text', value: tageText(l.tage), disabled: !offen });
+      var fSumme = h('input', { type: 'text', inputmode: 'decimal', value: l.gesamtsummeCent === null ? '' : euro(l.gesamtsummeCent).replace(' €', ''), placeholder: 'Summe fehlt noch', disabled: !offen });
+      var fAnteile = {};
+      var anteilFelder = (darf('admin') && aktiveAbt.length) ? aktiveAbt.map(function (a) {
+        var f = h('input', { type: 'text', inputmode: 'decimal', value: l.anteile ? String(l.anteile[a.id] / 100).replace('.', ',') : '', placeholder: String(a.anteilBp / 100).replace('.', ','), disabled: !offen });
+        fAnteile[a.id] = f;
+        return feld(a.name + ' %', f);
+      }) : null;
+      // Abweichende Stufen nur für diese Liste (Admin)
+      var stZeilen = [], stBlock = null;
+      if (darf('admin') && aktiveAbt.length && d.stammdaten) {
+        var leute = d.stammdaten.mitarbeiter.filter(function (m) { return m.aktiv; }).sort(function (x, y) { return x.name.localeCompare(y.name, 'de'); });
+        var nameVon = {}, stufeVon = {};
+        leute.forEach(function (m) { nameVon[m.id] = m.name; stufeVon[m.id] = m.stufen || {}; });
+        var stKoerper = h('div', {});
+        var stZeile = function (mid, aid, wert) {
+          var wer = auswahl(leute.map(function (m) { return [m.id, m.name]; }), mid, '– Person –');
+          var wo = auswahl(aktiveAbt.map(function (a) { return [a.id, a.name]; }), aid, '– Abteilung –');
+          var st = h('select', {});
+          var fuelle = function (vorgabe) {
+            leere(st);
+            var a = aktiveAbt.filter(function (x) { return x.id === wo.value; })[0];
+            var sonst = (wer.value && a) ? stufeVon[wer.value][a.id] : undefined;
+            st.appendChild(h('option', { value: '', text: sonst !== undefined ? 'wie im Monat (' + sonst + ' %)' : '– Stufe –' }));
+            (a ? a.stufen : []).forEach(function (x) { st.appendChild(h('option', { value: x, text: x + ' %', selected: String(x) === String(vorgabe) })); });
+          };
+          wer.addEventListener('change', function () { fuelle(st.value); });
+          wo.addEventListener('change', function () { fuelle(''); });
+          fuelle(wert);
+          wer.disabled = wo.disabled = st.disabled = !offen;
+          stZeilen.push({ wer: wer, wo: wo, st: st });
+          stKoerper.appendChild(h('div', { class: 'reihe' }, feld('Person', wer), feld('Abteilung', wo), feld('Stufe in dieser Liste', st)));
+        };
+        Object.keys(l.stufen || {}).forEach(function (mid) { Object.keys(l.stufen[mid]).forEach(function (aid) { stZeile(mid, aid, l.stufen[mid][aid]); }); });
+        stBlock = h('details', { open: stZeilen.length > 0 }, h('summary', {}, 'Abweichende Stufen für diese Liste' + (stZeilen.length ? ' (' + stZeilen.length + ')' : '')),
+          h('p', { class: 'klein leise', text: 'Nur wenn jemand an diesen Tagen eine andere Stufe bekommt als im Monat. Zum Entfernen „wie im Monat“ wählen.' }), stKoerper,
+          offen ? h('button', { type: 'button', class: 'mini', text: 'Person hinzufügen', onclick: function () { stZeile('', '', ''); } }) : null);
+      }
+      kinder.push(h('fieldset', { class: 'einordnen' }, h('legend', { text: l.name }),
+        h('div', { class: 'reihe' }, feld('Name', fName), feld('Tage im Monat', fTage), feld('Gezählte Summe in Euro', fSumme)),
+        anteilFelder ? [h('div', { class: 'reihe' }, anteilFelder), h('p', { class: 'klein leise', text: 'Aufteilung leer lassen = wie im Monat. Hat eine Abteilung an den Tagen niemanden, hier 0 eintragen und den Anteil einer anderen Abteilung geben.' })] : null,
+        stBlock,
+        offen ? h('div', { class: 'knoepfe' }, knopf('Speichern', '', aus, function () {
+          var daten = { monat: monat, id: l.id, name: fName.value, tage: tageAusText(fTage.value, monat), gesamtsummeCent: null };
+          if (fSumme.value.trim() !== '') { daten.gesamtsummeCent = centAusText(fSumme.value); if (!daten.gesamtsummeCent) throw new Error('Die Summe ist kein gültiger Betrag.'); }
+          if (anteilFelder) {
+            var leer = aktiveAbt.every(function (a) { return fAnteile[a.id].value.trim() === ''; });
+            if (leer) { if (l.anteile) daten.anteile = null; }
+            else {
+              daten.anteile = {};
+              aktiveAbt.forEach(function (a) {
+                var p = Number(fAnteile[a.id].value.trim().replace(',', '.') || '0');
+                if (!isFinite(p) || p < 0) throw new Error('Anteil von ' + a.name + ' ist ungültig.');
+                daten.anteile[a.id] = Math.round(p * 100);
+              });
+            }
+          }
+          if (stBlock) {
+            var stufen = {};
+            stZeilen.forEach(function (x) {
+              if (x.st.value === '') return;
+              if (!x.wer.value || !x.wo.value) throw new Error('Abweichende Stufe: bitte Person und Abteilung wählen.');
+              (stufen[x.wer.value] = stufen[x.wer.value] || {})[x.wo.value] = parseInt(x.st.value, 10);
+            });
+            if (JSON.stringify(stufen) !== JSON.stringify(l.stufen || {})) daten.stufen = stufen;
+          }
+          return api('sonderlisteSetzen', daten).then(neu);
+        }), darf('admin') ? knopf('Liste löschen', 'gefahr', aus, function () {
+          if (!window.confirm('Liste „' + l.name + '“ löschen? Die Stunden dieser Tage zählen dann wieder im Monat.')) return null;
+          return api('sonderlisteLoeschen', { monat: monat, id: l.id }).then(neu);
+        }) : null) : null));
+    });
+    if (offen) {
+      (d.feiertagsVorschlaege || []).forEach(function (v) {
+        kinder.push(h('div', { class: 'knoepfe' }, knopf('Liste „' + v.name + '“ anlegen (' + tageText(v.tage) + ')', '', aus, function () {
+          return api('sonderlisteSetzen', { monat: monat, name: v.name, tage: v.tage }).then(neu);
+        })));
+      });
+      var nName = h('input', { type: 'text', maxlength: '60' }), nTage = h('input', { type: 'text', placeholder: 'z. B. 25, 26' });
+      kinder.push(h('div', { class: 'reihe' }, feld('Neue Liste: Name', nName), feld('Tage im Monat', nTage),
+        h('div', { class: 'fest' }, knopf('Liste anlegen', '', aus, function () {
+          return api('sonderlisteSetzen', { monat: monat, name: nName.value, tage: tageAusText(nTage.value, monat) }).then(neu);
+        }))));
+    }
+    if (aktiveAbt.length && (darf('admin') || z.topfZuschlaege.length)) {
+      kinder.push(h('h3', { text: 'Zuschlag zu einem Topf' }));
+      kinder.push(h('p', { class: 'klein leise', text: 'Betrag, der zusätzlich zur Gesamtsumme in den Topf einer Abteilung kommt, z. B. ein Rest aus dem Vormonat. Mit Minus wird der Topf kleiner.' }));
+      var kann = offen && darf('admin');
+      var zeilen = z.topfZuschlaege.concat(kann ? [{ abteilung: '', cent: null, kommentar: '' }] : []).map(function (x) {
+        var a = auswahl(aktiveAbt.map(function (b) { return [b.id, b.name]; }), x.abteilung, '– Abteilung –');
+        var b = h('input', { type: 'text', inputmode: 'decimal', value: x.cent === null ? '' : euro(x.cent).replace(' €', '').replace('−', '-'), placeholder: 'z. B. 46,44' });
+        var k = h('input', { type: 'text', value: x.kommentar, maxlength: '300' });
+        a.disabled = b.disabled = k.disabled = !kann;
+        kinder.push(h('div', { class: 'reihe' }, feld('Abteilung', a), feld('Betrag in Euro', b), feld('Kommentar (Pflicht)', k)));
+        return { a: a, b: b, k: k };
+      });
+      if (kann) kinder.push(h('div', { class: 'knoepfe' }, knopf('Zuschläge speichern', '', aus, function () {
+        var liste = [];
+        zeilen.forEach(function (x) {
+          if (x.b.value.trim() === '') return;
+          var c = centMitVorzeichen(x.b.value);
+          if (c === null || c === 0) throw new Error('Der Betrag des Zuschlags ist ungültig.');
+          if (!x.a.value) throw new Error('Bitte die Abteilung für den Zuschlag wählen.');
+          liste.push({ abteilung: x.a.value, cent: c, kommentar: x.k.value });
+        });
+        return api('topfZuschlaegeSetzen', { monat: monat, zuschlaege: liste }).then(neu);
+      })), h('p', { class: 'klein leise', text: 'Betrag leer lassen, um einen Zuschlag zu entfernen.' }));
+    }
+    kinder.push(aus);
+    var anzahl = z.sonderlisten.length + z.topfZuschlaege.length;
+    var offenZeigen = anzahl > 0 || (d.feiertagsVorschlaege || []).length > 0;
+    return h('details', { class: 'karte', open: offenZeigen },
+      h('summary', {}, h('strong', { text: 'Sonderlisten und Topf-Zuschläge' }), h('span', { class: 'leise', text: anzahl ? ' · ' + anzahl + ' eingetragen' : ((d.feiertagsVorschlaege || []).length ? ' · für diesen Monat ist eine Feiertagsliste vorgesehen' : ' · optional') })), kinder);
+  }
+
+  function kennzahl(name, wert, klasse) { return h('div', { class: 'kennzahl' + (klasse ? ' ' + klasse : '') }, h('div', { class: 'name', text: name }), h('div', { class: 'wert', text: wert })); }
+
+  // Personen nach der Abteilung gruppiert, in der sie ihr Geld bekommen und unterschreiben.
+  // Jede Person steht genau einmal da, mit dem Betrag, der tatsächlich in die Tasche kommt.
+  function taschenGruppen(erg, abt, ma) {
+    var minuten = {};
+    var zaehle = function (a) { a.zeilen.forEach(function (z) { minuten[z.mitarbeiterId] = (minuten[z.mitarbeiterId] || 0) + z.minuten; }); };
+    erg.abteilungen.forEach(zaehle);
+    erg.sonderlisten.forEach(function (l) { l.abteilungen.forEach(zaehle); });
+    var gruppen = [], nachId = {};
+    Object.keys(abt).forEach(function (id) {
+      var g = { abteilung: abt[id], personen: [], summeCent: 0, gerundetCent: 0, abzugCent: 0, minuten: 0 };
+      nachId[id] = g; gruppen.push(g);
+    });
+    erg.personen.forEach(function (p) {
+      var g = nachId[unterschriftAbteilung(p, ma)];
+      if (!g) return;
+      var hinweise = [];
+      if (p.abteilungen.length > 1) hinweise.push('für ' + p.abteilungen.map(function (id) { return abt[id].name; }).join(' + '));
+      var fest = TG.Bruch.von(p.festerAnteilCent);
+      var sonder = TG.Bruch.von(p.betragExaktCent).minus(p.teileCent.haupt ? TG.Bruch.von(p.teileCent.haupt) : 0).minus(fest);
+      if (!sonder.istNull()) hinweise.push('inkl. ' + euroB(sonder, 2) + ' Sonderliste');
+      if (!fest.istNull()) hinweise.push('inkl. ' + euroB(fest, 2) + ' fester Anteil');
+      if (p.abzugCent) hinweise.push('Abzug: ' + p.abzugKommentar);
+      var min = minuten[p.mitarbeiterId] || 0;
+      g.personen.push({ p: p, minuten: min, hinweise: hinweise });
+      g.summeCent += p.auszahlungCent; g.gerundetCent += p.gerundetCent; g.abzugCent += p.abzugCent; g.minuten += min;
+    });
+    return gruppen.filter(function (g) { return g.personen.length; });
+  }
+
+  // Stufen je Abteilung wählen. Die Stammabteilung braucht eine Stufe, es gibt keinen Standardwert.
+  function stufenFelder(abt, vorgabe) {
+    var felder = {}, kinder = [];
+    Object.keys(abt).forEach(function (id) {
+      if (!abt[id].aktiv) return;
+      var s = auswahl(abt[id].stufen.map(function (x) { return [x, x + ' %']; }), vorgabe && vorgabe[id] !== undefined ? vorgabe[id] : '', '– keine –');
+      felder[id] = s;
+      kinder.push(feld('Stufe ' + abt[id].name, s));
+    });
+    return { el: h('div', { class: 'reihe' }, kinder), wert: function () {
+      var w = {};
+      Object.keys(felder).forEach(function (id) { if (felder[id].value !== '') w[id] = parseInt(felder[id].value, 10); });
+      return w;
+    } };
+  }
+  function abteilungsWahl(abt, wert) {
+    return auswahl(Object.keys(abt).filter(function (id) { return abt[id].aktiv; }).map(function (id) { return [id, abt[id].name]; }), wert || '', '– bitte wählen –');
+  }
+
+  function baueEinordnen(monat, unbekannt, d, abt, neu) {
+    var fehler = h('div', {});
+    var bekannte = d.stammdaten.mitarbeiter.slice().sort(function (a, b) { return a.name.localeCompare(b.name, 'de'); });
+    var eintraege = unbekannt.map(function (u, i) {
+      var name = h('input', { type: 'text', value: u.name });
+      var abteilung = abteilungsWahl(abt), stufen = stufenFelder(abt);
+      var wer = auswahl(bekannte.map(function (m) { return [m.id, m.name]; }), '', '– bitte wählen –');
+      var teilNeu = h('div', {}, feld('Name', name), feld('Stammabteilung', abteilung), stufen.el);
+      var teilBekannt = h('div', { hidden: true }, feld('Das ist diese Person (neue Personal-Nr.)', wer));
+      var rNeu = h('input', { type: 'radio', name: 'art' + i, checked: true }), rBek = h('input', { type: 'radio', name: 'art' + i });
+      var schalte = function () { teilNeu.hidden = !rNeu.checked; teilBekannt.hidden = rNeu.checked; };
+      rNeu.addEventListener('change', schalte); rBek.addEventListener('change', schalte);
+      return { el: h('fieldset', { class: 'einordnen' }, h('legend', { text: u.name + ' · Personal-Nr. ' + u.personalNr + ' · ' + std(u.minuten) + ' Std.' }),
+        h('div', { class: 'wahl' }, h('label', {}, rNeu, 'neue Person'), h('label', {}, rBek, 'bekannte Person mit neuer Nummer')), teilNeu, teilBekannt),
+        wert: function () {
+          if (rBek.checked) {
+            if (!wer.value) throw new Error(u.name + ': Bitte die bekannte Person auswählen.');
+            return { personalNr: u.personalNr, art: 'bekannt', mitarbeiterId: wer.value };
+          }
+          if (!abteilung.value) throw new Error(u.name + ': Bitte die Stammabteilung wählen.');
+          var st = stufen.wert();
+          if (st[abteilung.value] === undefined) throw new Error(u.name + ': Bitte die Stufe für ' + abt[abteilung.value].name + ' wählen. Es gibt keinen Standardwert.');
+          return { personalNr: u.personalNr, art: 'neu', name: name.value, stammabteilung: abteilung.value, stufen: st };
+        } };
+    });
+    return h('div', {},
+      h('p', { text: unbekannt.length + ' Personal-Nummer(n) aus dem Export sind noch nicht bekannt. Ohne Einordnung wird nicht gerechnet.' }),
+      formular(fehler, function () {
+        return api('neueMitarbeiterEinordnen', { monat: monat, eintraege: eintraege.map(function (e) { return e.wert(); }) }).then(neu);
+      }, [eintraege.map(function (e) { return e.el; }), fehler,
+        h('div', { class: 'knoepfe' }, h('button', { type: 'submit', class: 'haupt', text: darf('admin') ? 'Übernehmen' : 'Dem Admin vorschlagen' }))]));
+  }
+
+  // Unbekannte Kostenstellen und Zeitarten direkt hier festlegen (Superadmin). Der Name kommt aus dem Export,
+  // niemand muss ihn abtippen. Die Zuordnung gilt ab dem Monat dieser Abrechnung.
+  function baueZuordnen(monat, fehlerListe, d, neu) {
+    var kst = fehlerListe.filter(function (x) { return x.code === 'kostenstelle_unbekannt'; });
+    var za = fehlerListe.filter(function (x) { return x.code === 'zeitart_unbekannt'; });
+    if (!kst.length && !za.length) return null;
+    if (!darf('superadmin')) return h('p', { class: 'leise', text: 'Ein Superadmin muss das festlegen. Danach diese Seite neu laden.' });
+    var est = d.stammdaten.einstellungen, aus = h('div', {});
+    var optionen = [['*', 'Stammabteilung des Mitarbeiters']].concat(est.abteilungen.filter(function (a) { return a.aktiv; }).map(function (a) { return [a.id, a.name]; }));
+    var kFelder = kst.map(function (x) { return { name: x.kostenstelle, wahl: auswahl(optionen, '', '– bitte wählen –') }; });
+    var zFelder = za.map(function (x) { return { name: x.zeitart, wahl: auswahl([['ja', 'zählt als Arbeitszeit'], ['nein', 'zählt nicht']], '', '– bitte wählen –') }; });
+    return formular(aus, function () {
+      var neuEst = JSON.parse(JSON.stringify(est));
+      kFelder.forEach(function (f) {
+        if (!f.wahl.value) throw new Error('Kostenstelle „' + f.name + '“: bitte wählen, wohin die Stunden zählen.');
+        neuEst.kostenstellen[f.name] = f.wahl.value === '*' ? null : f.wahl.value;
+      });
+      zFelder.forEach(function (f) {
+        if (!f.wahl.value) throw new Error('Zeitart „' + f.name + '“: bitte wählen, ob sie zählt.');
+        neuEst.zeitarten[f.name] = f.wahl.value === 'ja';
+      });
+      return api('einstellungenSetzen', { gueltigAb: monat, wert: neuEst }).then(neu);
+    }, [h('h3', { text: 'Jetzt festlegen (gilt ab ' + monatName(monat) + ')' }),
+      kFelder.map(function (f) { return h('div', { class: 'reihe' }, feld('Kostenstelle „' + f.name + '“ zählt für', f.wahl)); }),
+      zFelder.map(function (f) { return h('div', { class: 'reihe' }, feld('Zeitart „' + f.name + '“', f.wahl)); }),
+      aus, h('div', { class: 'knoepfe' }, h('button', { type: 'submit', class: 'haupt', text: 'Festlegen und weiterrechnen' }))]);
+  }
+
+  function baueVorschlaege(monat, d, abt, ma, neu) {
+    var fehler = h('div', {});
+    var text = function (v) {
+      if (v.art === 'bekannt') return 'bekannte Person: ' + (ma[v.mitarbeiterId] ? ma[v.mitarbeiterId].name : '?');
+      return 'neu: ' + v.name + ', ' + (abt[v.stammabteilung] ? abt[v.stammabteilung].name : v.stammabteilung) + ', ' +
+        Object.keys(v.stufen).map(function (id) { return (abt[id] ? abt[id].name : id) + ' ' + v.stufen[id] + ' %'; }).join(', ');
+    };
+    return h('div', {}, h('h3', { text: 'Vorschläge für neue Mitarbeiter' }), fehler,
+      tabelle([{ t: 'Personal-Nr.' }, { t: 'Vorschlag' }, { t: 'von' }, { t: '' }], d.vorschlaege.map(function (v) {
+        return [v.personalNr, text(v), v.vonName, darf('admin') ? knopf('Ablehnen', 'mini', fehler, function () {
+          return api('vorschlagAblehnen', { monat: monat, personalNr: v.personalNr }).then(neu);
+        }) : null];
+      })),
+      darf('admin') ? h('div', { class: 'knoepfe' }, knopf('Alle Vorschläge bestätigen', 'haupt', fehler, function () {
+        return api('vorschlaegeBestaetigen', { monat: monat, eintraege: d.vorschlaege }).then(neu);
+      })) : h('p', { class: 'leise', text: 'Ein Admin muss die Vorschläge bestätigen.' }));
+  }
+
+  // Abzug (alle), Pauschale im Monat und manuelle Zu-/Abschläge (Admin)
+  function dialogPerson(monat, p, d, abt, urlaubstage, neu) {
+    var mw = d.monatswerte[p.mitarbeiterId] || {};
+    var pauschalen = d.stammdaten.sonderregeln.filter(function (r) { return r.mitarbeiterId === p.mitarbeiterId && r.typ === 'pauschale'; });
+    dialog(p.name, function (zu, fehler) {
+      var abzug = h('input', { type: 'text', inputmode: 'decimal', value: p.abzugCent ? euro(p.abzugCent).replace(' €', '') : '' });
+      var abzugK = h('input', { type: 'text', value: p.abzugKommentar || '', maxlength: '300' });
+      var kinder = [h('h3', { text: 'Abzug' }),
+        h('div', { class: 'reihe' }, feld('Betrag in Euro (leer = kein Abzug)', abzug), feld('Kommentar (z. B. Personalessen, Vorschuss)', abzugK))];
+      var pFelder = [], kFelder = [];
+      if (darf('admin')) {
+        if (pauschalen.length) {
+          kinder.push(h('h3', { text: 'Pauschalstunden in diesem Monat' }));
+          kinder.push(h('p', { class: 'klein', text: 'Urlaubstage in diesem Monat laut Export: ' + (urlaubstage || 0) + '. Die Kürzung trägst du selbst ein.' }));
+          pauschalen.forEach(function (r) {
+            var alt = (mw.pauschalen || []).filter(function (x) { return x.abteilung === r.abteilung; })[0];
+            var wert = h('input', { type: 'text', value: alt ? std(alt.minuten) : '', placeholder: 'Standard ' + std(r.minuten) });
+            var kom = h('input', { type: 'text', value: alt ? alt.kommentar : '', maxlength: '300' });
+            pFelder.push({ r: r, wert: wert, kom: kom });
+            kinder.push(h('div', { class: 'reihe' }, feld(abt[r.abteilung].name + ': Stunden (leer = Standard ' + std(r.minuten) + ')', wert), feld('Kommentar', kom)));
+          });
+        }
+        kinder.push(h('h3', { text: 'Manueller Zu- oder Abschlag (Stunden)' }));
+        var zeilen = (mw.korrekturen || []).concat([{ abteilung: '', minuten: null, kommentar: '' }]);
+        var listen = d.zusatz.sonderlisten;
+        zeilen.forEach(function (kz) {
+          var a = abteilungsWahl(abt, kz.abteilung);
+          var li = listen.length ? auswahl([['', 'Monat']].concat(listen.map(function (l) { return [l.id, l.name]; })), kz.liste || '') : null;
+          var wert = h('input', { type: 'text', value: kz.minuten === null ? '' : (kz.minuten > 0 ? '+' : '') + std(kz.minuten), placeholder: '+5:00 oder -1:30' });
+          var kom = h('input', { type: 'text', value: kz.kommentar, maxlength: '300' });
+          kFelder.push({ a: a, wert: wert, kom: kom, li: li });
+          kinder.push(h('div', { class: 'reihe' }, li ? feld('Liste', li) : null, feld('Abteilung', a), feld('Stunden', wert), feld('Kommentar (Pflicht)', kom)));
+        });
+        kinder.push(h('p', { class: 'klein leise', text: 'Stunden leer lassen, um einen Zu- oder Abschlag zu entfernen.' }));
+      }
+      return formular(fehler, function () {
+        var cent = abzug.value.trim() === '' ? 0 : centAusText(abzug.value);
+        if (cent === null) throw new Error('Der Abzug ist kein gültiger Betrag.');
+        var kette = Promise.resolve();
+        if (cent !== (p.abzugCent || 0) || abzugK.value !== (p.abzugKommentar || '')) {
+          kette = kette.then(function () { return api('abzugSetzen', { monat: monat, mitarbeiterId: p.mitarbeiterId, abzugCent: cent, kommentar: abzugK.value }); });
+        }
+        if (darf('admin')) {
+          var neuP = [], neuK = [];
+          pFelder.forEach(function (x) {
+            if (x.wert.value.trim() === '') return;
+            var m = minutenAusEingabe(x.wert.value, false);
+            if (m === null) throw new Error('Pauschale: Bitte Stunden als hh:mm eingeben.');
+            neuP.push({ abteilung: x.r.abteilung, minuten: m, kommentar: x.kom.value });
+          });
+          kFelder.forEach(function (x) {
+            if (x.wert.value.trim() === '') return;
+            var m = minutenAusEingabe(x.wert.value, true);
+            if (m === null || m === 0) throw new Error('Zu-/Abschlag: Bitte Stunden als +hh:mm oder -hh:mm eingeben.');
+            if (!x.a.value) throw new Error('Zu-/Abschlag: Bitte die Abteilung wählen.');
+            var k = { abteilung: x.a.value, minuten: m, kommentar: x.kom.value };
+            if (x.li && x.li.value) k.liste = x.li.value;
+            neuK.push(k);
+          });
+          if (JSON.stringify(neuP) !== JSON.stringify(mw.pauschalen || []) || JSON.stringify(neuK) !== JSON.stringify(mw.korrekturen || [])) {
+            kette = kette.then(function () { return api('monatswertSetzen', { monat: monat, mitarbeiterId: p.mitarbeiterId, pauschalen: neuP, korrekturen: neuK }); });
+          }
+        }
+        return kette.then(function () { zu(); return neu(); });
+      }, [kinder, fehler, h('div', { class: 'knoepfe' }, h('button', { type: 'submit', class: 'haupt', text: 'Speichern' }),
+        h('button', { type: 'button', text: 'Abbrechen', onclick: zu }))]);
+    });
+  }
+
+  // ------------------------------------------------------------ Ausgabe: Druck und XLSX
+  // Eine Person in zwei Abteilungen unterschreibt einmal, in ihrer Stammabteilung.
+  function unterschriftAbteilung(p, ma) {
+    var stamm = ma[p.mitarbeiterId] ? ma[p.mitarbeiterId].stammabteilung : null;
+    return (p.abteilungen.indexOf(stamm) >= 0 || !p.abteilungen.length) ? stamm : p.abteilungen[0];
+  }
+
+  // Stufen je Person als Text, z. B. "70 %" oder "Service 70 % / Verwaltung 100 %"
+  function stufenText(erg, abt) {
+    var m = {};
+    erg.abteilungen.forEach(function (a) { a.zeilen.forEach(function (z) { if (z.minuten > 0) (m[z.mitarbeiterId] = m[z.mitarbeiterId] || []).push({ abt: a.name, f: z.faktorProzent }); }); });
+    var aus = {};
+    Object.keys(m).forEach(function (id) {
+      aus[id] = m[id].length === 1 ? m[id][0].f + ' %' : m[id].map(function (x) { return x.abt + ' ' + x.f + ' %'; }).join(' / ');
+    });
+    return aus;
+  }
+
+  function baueDruck(monat, d, abt, ma) {
+    var erg = d.ergebnis, k = d.kopf, kt = erg.kontrolle;
+    var gruppen = taschenGruppen(erg, abt, ma), stufen = stufenText(erg, abt);
+    var pruefOk = kt.pruefungen.every(function (p) { return p.ok; });
+    var vermerk = k.status === 'freigegeben' ? '' : ' · ' + STATUS[k.status].toUpperCase() + ', NICHT FREIGEGEBEN';
+    var kopfzeile = function (titel) {
+      return [h('h1', { text: titel }), h('p', { class: 'unterzeile', text: (KONFIG.betrieb || '') + ' · Trinkgeld ' + monatName(monat) + vermerk })];
+    };
+    var seiten = [];
+
+    // Seite 1: Deckblatt
+    seiten.push(h('div', { class: 'seite' }, kopfzeile('Trinkgeld ' + monatName(monat)),
+      h('div', { class: 'druck-kennzahlen' },
+        h('div', {}, h('span', { text: 'Zu verteilen' }), h('strong', { text: euro(kt.zuVerteilenCent) })),
+        h('div', { class: 'tasche' }, h('span', { text: 'In die Taschen' }), h('strong', { text: euro(kt.summeAuszahlungCent) })),
+        h('div', {}, h('span', { text: kt.zuschussBetriebCent ? 'Zuschuss Betrieb' : 'Rest Trinkgeld' }), h('strong', { text: euro(kt.zuschussBetriebCent || kt.restTrinkgeldCent) })),
+        h('div', {}, h('span', { text: 'Abzüge' }), h('strong', { text: euro(kt.summeAbzuegeCent) }))),
+      h('h2', { text: 'Woher das Geld kommt' }),
+      tabelle([{ t: '' }, { t: '', zahl: true }], [['Trinkgeld Monat', euro(kt.gesamtsummeCent)]].concat(
+        erg.sonderlisten.map(function (l) { return [l.name + ' (' + tageText(l.tage) + ')', euro(l.gesamtsummeCent)]; }),
+        erg.topfZuschlaege.map(function (x) { return ['Zuschlag Topf ' + abt[x.abteilung].name + ': ' + x.kommentar, euro(x.cent)]; })),
+        ['Zu verteilen', euro(kt.zuVerteilenCent)]),
+      h('h2', { text: 'Wohin es geht' }),
+      tabelle([{ t: 'Abteilung' }, { t: 'Anteil', zahl: true }, { t: 'Topf', zahl: true }, { t: 'Personen', zahl: true }, { t: 'Stunden', zahl: true }, { t: 'je bew. Stunde', zahl: true }, { t: 'In die Taschen', zahl: true, klasse: 'tasche' }],
+        erg.abteilungen.map(function (a) {
+          var g = gruppen.filter(function (x) { return x.abteilung.id === a.id; })[0];
+          return [a.name, prozent(a.anteilBp), euroB(a.topfCent), g ? String(g.personen.length) : '0', std(a.summeMinuten), euroB(a.satzCentJeStunde, 3), g ? euro(g.summeCent) : '–'];
+        }), ['Summe', '', '', String(erg.personen.length), std(kt.minutenVerteilung), '', euro(kt.summeAuszahlungCent)]),
+      h('p', { class: 'klein', text: 'Summe der exakten Beträge ' + euroB(kt.summeExaktCent) + ' · gerundet ' + euro(kt.summeGerundetCent) + ' · Abzüge ' + euro(kt.summeAbzuegeCent) +
+        ' · Stunden laut Export ' + std(kt.minutenExport) + ' · Jede Person steht bei der Abteilung, in der sie unterschreibt.' }),
+      h('p', { class: pruefOk ? 'pruef-ok' : 'pruef-fehler', text: pruefOk ? '✓ Alle ' + kt.pruefungen.length + ' Kontrollsummen stimmen.'
+        : '✗ KONTROLLSUMME STIMMT NICHT: ' + kt.pruefungen.filter(function (p) { return !p.ok; }).map(function (p) { return p.name; }).join('; ') }),
+      h('div', { class: 'felder' },
+        h('div', { text: 'erstellt von: ' + k.erstelltVonName }),
+        h('div', { text: 'geprüft von: ' + (k.geprueftVonName || '') }),
+        h('div', { text: 'freigegeben von: ' + (k.freigegebenVonName || '') }))));
+
+    // Seite 2: Taschenliste zum Abhaken beim Eintüten
+    seiten.push(h('div', { class: 'seite' }, kopfzeile('Taschenliste'),
+      h('div', { class: 'taschenliste' }, gruppen.map(function (g) {
+        return h('div', { class: 'block' }, h('h2', { text: g.abteilung.name + ' · ' + euro(g.summeCent) }),
+          tabelle([{ t: '✓' }, { t: 'Name' }, { t: 'In die Tasche', zahl: true, klasse: 'tasche' }],
+            g.personen.map(function (x) { return [h('span', { class: 'kasten' }), x.p.name, euro(x.p.auszahlungCent)]; })));
+      })),
+      h('p', { class: 'klein', text: 'Summe aller Taschen: ' + euro(kt.summeAuszahlungCent) })));
+
+    // Je Abteilung: Auszahlung mit Unterschrift, jede Person einmal
+    gruppen.forEach(function (g) {
+      var tab = tabelle([{ t: 'Name' }, { t: 'Stunden', zahl: true }, { t: 'Stufe', zahl: true }, { t: 'Trinkgeld exakt', zahl: true }, { t: 'gerundet', zahl: true }, { t: 'Abzug', zahl: true }, { t: 'In die Tasche', zahl: true, klasse: 'tasche' }, { t: 'Unterschrift', klasse: 'unterschrift' }],
+        g.personen.map(function (x) {
+          var p = x.p;
+          return [[p.name, x.hinweise.map(function (t) { return h('span', { class: 'hinweis', text: t }); })],
+            std(x.minuten), stufen[p.mitarbeiterId] || '–', euroB(p.betragExaktCent, 2), euro(p.gerundetCent), p.abzugCent ? euro(p.abzugCent) : '–', euro(p.auszahlungCent), ''];
+        }), ['Summe', std(g.minuten), '', '', euro(g.gerundetCent), g.abzugCent ? euro(g.abzugCent) : '–', euro(g.summeCent), '']);
+      tab.querySelectorAll('tbody tr').forEach(function (tr) { tr.className = 'zeile-hoch'; });
+      seiten.push(h('div', { class: 'seite' }, kopfzeile('Auszahlung ' + g.abteilung.name), tab));
+    });
+
+    // Die Rechnung dahinter
+    var rechenTabelle = function (a) {
+      return tabelle([{ t: 'Name' }, { t: 'Std. Export', zahl: true }, { t: 'Std. gewertet', zahl: true }, { t: 'Stufe', zahl: true }, { t: 'bew. Std.', zahl: true }, { t: 'Betrag exakt', zahl: true }],
+        a.zeilen.map(function (z) {
+          return [[z.name, z.regeln.map(function (r) { return h('span', { class: 'hinweis', text: r.text }); })],
+            std(z.minutenExport), std(z.minuten), z.faktorProzent + ' %', zahlB(TG.Bruch.von(z.bewerteteMinuten).durch(60), 2), euroB(z.betragCent, 2)];
+        }), ['Summe', '', std(a.summeMinuten), '', zahlB(TG.Bruch.von(a.summeBewerteteMinuten).durch(60), 2), euroB(a.summeBetragCent)]);
+    };
+    var rechenTitel = function (a) { return a.name + ' · ' + prozent(a.anteilBp) + ' · Topf ' + euroB(a.topfCent) + (a.zuschlagCent ? ' (inkl. Zuschlag ' + euro(a.zuschlagCent) + ')' : '') + ' · ' + euroB(a.satzCentJeStunde, 3) + ' je bewertete Stunde'; };
+    erg.abteilungen.forEach(function (a) {
+      seiten.push(h('div', { class: 'seite' }, kopfzeile('Rechnung ' + a.name), h('p', { text: rechenTitel(a) }), rechenTabelle(a)));
+    });
+    erg.sonderlisten.forEach(function (l) {
+      seiten.push(h('div', { class: 'seite' }, kopfzeile(l.name + ' (' + tageText(l.tage) + ') · ' + euro(l.gesamtsummeCent)),
+        h('p', { text: 'Verteilt nur nach den Stunden dieser Tage. Die Beträge sind in „In die Tasche“ enthalten.' }),
+        l.abteilungen.filter(function (a) { return a.zeilen.length; }).map(function (a) { return [h('h2', { text: rechenTitel(a) }), rechenTabelle(a)]; })));
+    });
+    var hinweise = d.import.warnungen.concat(erg.warnungen, erg.hinweise);
+    if (kt.differenzen.length || erg.festeAnteile.length || hinweise.length) {
+      seiten.push(h('div', { class: 'seite' }, kopfzeile('Regeln und Hinweise'),
+        kt.differenzen.length ? [h('h2', { text: 'Angewendete Regeln' }),
+          tabelle([{ t: 'Name' }, { t: 'Abteilung' }, { t: 'Regel' }, { t: 'Stunden', zahl: true }], kt.differenzen.map(function (x) {
+            return [x.name, abt[x.abteilung].name + (x.liste !== 'haupt' ? ' · ' + x.listeName : ''), x.text, (x.deltaMin > 0 ? '+' : '') + std(x.deltaMin)];
+          }))] : null,
+        erg.festeAnteile.length ? [h('h2', { text: 'Feste Anteile' }),
+          tabelle([{ t: 'Name' }, { t: 'Liste' }, { t: 'Anteil', zahl: true }, { t: 'Betrag', zahl: true }], erg.festeAnteile.map(function (x) {
+            return [x.name, x.listeName, prozent(x.anteilBp), euroB(x.betragCent, 2)];
+          }))] : null,
+        hinweise.length ? [h('h2', { text: 'Warnungen und Hinweise' }), h('ul', {}, hinweise.map(function (w) { return h('li', { text: w.text }); }))] : null,
+        h('h2', { text: 'Kontrollsummen' }),
+        h('ul', {}, kt.pruefungen.map(function (p) { return h('li', { text: (p.ok ? '✓ ' : '✗ STIMMT NICHT: ') + p.name }); }))));
+    }
+    return h('div', { id: 'druck' }, seiten);
+  }
+
+  // ---- XLSX mit Formatierung (ExcelJS wird erst beim Klick geladen)
+  var excelGeladen = null;
+  function ladeExcel() {
+    if (window.ExcelJS) return Promise.resolve(window.ExcelJS);
+    if (!excelGeladen) {
+      excelGeladen = new Promise(function (ok, fehler) {
+        var sk = document.createElement('script');
+        sk.src = 'vendor/exceljs.min.js';
+        sk.onload = function () { ok(window.ExcelJS); };
+        sk.onerror = function () { excelGeladen = null; fehler(new Error('Die Excel-Ausgabe konnte nicht geladen werden.')); };
+        document.head.appendChild(sk);
+      });
+    }
+    return excelGeladen;
+  }
+
+  function ladeXlsx(monat, d, abt, ma) {
+    return ladeExcel().then(function (ExcelJS) {
+      var erg = d.ergebnis, k = d.kopf, kt = erg.kontrolle;
+      var gruppen = taschenGruppen(erg, abt, ma), stufen = stufenText(erg, abt);
+      var GOLD = 'FFBA9F5C', GOLD_HELL = 'FFF4EEDD', SCHWARZ = 'FF0B0B0B', GRAU = 'FFF2F0EA', LINIE = 'FFCFC9BA';
+      var EURO = '#,##0.00 "€"', EURO4 = '#,##0.0000 "€"', ZEIT = '[h]:mm', PROZENT = '0.##" %"';
+      var eur = function (b, st) { return Number(TG.Bruch.von(b).durch(100).alsText(st === undefined ? 2 : st).replace(',', '.')); };
+      var zeitwert = function (min) { return min / 1440; };
+      var vermerk = k.status === 'freigegeben' ? 'freigegeben' : STATUS[k.status].toUpperCase() + ' · NICHT FREIGEGEBEN';
+      var wb = new ExcelJS.Workbook();
+      wb.creator = KONFIG.betrieb || 'Trinkgeld-App'; wb.created = new Date();
+      var rand = { top: { style: 'thin', color: { argb: LINIE } }, bottom: { style: 'thin', color: { argb: LINIE } }, left: { style: 'thin', color: { argb: LINIE } }, right: { style: 'thin', color: { argb: LINIE } } };
+
+      // Blatt mit Titelzeile, Unterzeile und Spalten { t: Überschrift, b: Breite, f: Zahlenformat, r: rechtsbündig, tasche: hervorgehoben }
+      function blatt(name, titel, spalten, quer) {
+        var ws = wb.addWorksheet(name.slice(0, 31).replace(/[\\\/\?\*\[\]:]/g, ' '), {
+          pageSetup: { paperSize: 9, orientation: quer ? 'landscape' : 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: { left: 0.5, right: 0.5, top: 0.6, bottom: 0.6, header: 0.3, footer: 0.3 } },
+          headerFooter: { oddFooter: '&L' + (KONFIG.betrieb || '') + ' · Trinkgeld ' + monatName(monat) + '&RSeite &P von &N' },
+          views: [{ showGridLines: false }]
+        });
+        ws.columns = spalten.map(function (sp) { return { width: sp.b }; });
+        var n = spalten.length;
+        ws.mergeCells(1, 1, 1, n);
+        var t = ws.getCell(1, 1);
+        t.value = titel; t.font = { name: 'Calibri', size: 16, bold: true, color: { argb: 'FFFFFFFF' } };
+        t.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SCHWARZ } }; t.alignment = { vertical: 'middle', indent: 1 };
+        ws.getRow(1).height = 30;
+        ws.mergeCells(2, 1, 2, n);
+        var u = ws.getCell(2, 1);
+        u.value = (KONFIG.betrieb || '') + ' · Trinkgeld ' + monatName(monat) + ' · ' + vermerk;
+        u.font = { size: 10, color: { argb: 'FF5F5B52' }, bold: k.status !== 'freigegeben' }; u.alignment = { indent: 1 };
+        ws.getRow(3).height = 6;
+        ws.spalten = spalten; ws.naechste = 4;
+        return ws;
+      }
+      function kopf(ws, einfrieren) {
+        var r = ws.getRow(ws.naechste++);
+        ws.spalten.forEach(function (sp, i) {
+          var c = r.getCell(i + 1);
+          c.value = sp.t; c.font = { bold: true, color: { argb: 'FF111111' } };
+          c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GOLD } };
+          c.alignment = { horizontal: sp.r ? 'right' : 'left', vertical: 'middle', wrapText: true }; c.border = rand;
+        });
+        r.height = 22;
+        if (einfrieren) { ws.views = [{ state: 'frozen', ySplit: r.number, showGridLines: false }]; ws.pageSetup.printTitlesRow = r.number + ':' + r.number; }
+        return r;
+      }
+      function zeile(ws, werte, art) {
+        var r = ws.getRow(ws.naechste++);
+        ws.spalten.forEach(function (sp, i) {
+          var c = r.getCell(i + 1), w = werte[i];
+          c.value = (w === undefined || w === null) ? '' : w;
+          if (sp.f && typeof w === 'number') c.numFmt = sp.f;
+          c.alignment = { horizontal: sp.r ? 'right' : 'left', vertical: 'top', wrapText: !!sp.umbruch };
+          c.border = rand;
+          if (art === 'summe') { c.font = { bold: true }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GRAU } }; c.border = Object.assign({}, rand, { top: { style: 'medium', color: { argb: SCHWARZ } } }); }
+          if (sp.tasche) { c.font = { bold: true, size: 12 }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GOLD_HELL } }; }
+        });
+        return r;
+      }
+      function zwischentitel(ws, text) {
+        ws.naechste++;
+        var r = ws.getRow(ws.naechste++);
+        ws.mergeCells(r.number, 1, r.number, ws.spalten.length);
+        var c = r.getCell(1);
+        c.value = text; c.font = { bold: true, size: 12 }; c.border = { bottom: { style: 'medium', color: { argb: GOLD } } };
+        r.height = 20;
+      }
+
+      // 1. Taschen: was tatsächlich in jede Tasche kommt
+      var t = blatt('Taschen', 'In die Taschen · ' + monatName(monat), [
+        { t: 'Name', b: 30 }, { t: 'Abteilung', b: 14 }, { t: 'Stunden', b: 10, f: ZEIT, r: true }, { t: 'Stufe', b: 16, r: true },
+        { t: 'Trinkgeld exakt', b: 15, f: EURO, r: true }, { t: 'gerundet', b: 13, f: EURO, r: true }, { t: 'Abzug', b: 11, f: EURO, r: true },
+        { t: 'In die Tasche', b: 16, f: EURO, r: true, tasche: true }, { t: 'Hinweis', b: 44, umbruch: true }]);
+      kopf(t, true);
+      gruppen.forEach(function (g) {
+        g.personen.forEach(function (x) {
+          var p = x.p;
+          zeile(t, [p.name, g.abteilung.name, zeitwert(x.minuten), stufen[p.mitarbeiterId] || '', eur(p.betragExaktCent), p.gerundetCent / 100, p.abzugCent ? p.abzugCent / 100 : '', p.auszahlungCent / 100, x.hinweise.join('; ')]);
+        });
+        zeile(t, ['Summe ' + g.abteilung.name, '', zeitwert(g.minuten), '', '', g.gerundetCent / 100, g.abzugCent ? g.abzugCent / 100 : '', g.summeCent / 100, g.personen.length + ' Personen'], 'summe');
+      });
+      t.naechste++;
+      zeile(t, ['Alle Taschen', '', zeitwert(kt.minutenVerteilung), '', eur(kt.summeExaktCent), kt.summeGerundetCent / 100, kt.summeAbzuegeCent ? kt.summeAbzuegeCent / 100 : '', kt.summeAuszahlungCent / 100, erg.personen.length + ' Personen'], 'summe');
+
+      // 2. Übersicht
+      var u = blatt('Übersicht', 'Trinkgeld ' + monatName(monat), [{ t: '', b: 46, umbruch: true }, { t: '', b: 18, f: EURO, r: true }, { t: '', b: 14, r: true }, { t: '', b: 14, f: ZEIT, r: true }, { t: '', b: 16, f: EURO4, r: true }, { t: '', b: 18, f: EURO, r: true, tasche: false }]);
+      var paar = function (name, wert, art) { var r = zeile(u, [name, wert], art); return r; };
+      zwischentitel(u, 'Ergebnis');
+      paar('Zu verteilen', kt.zuVerteilenCent / 100);
+      var rt = paar('In die Taschen', kt.summeAuszahlungCent / 100);
+      [1, 2].forEach(function (c) { rt.getCell(c).font = { bold: true, size: 12 }; rt.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GOLD_HELL } }; });
+      paar(kt.zuschussBetriebCent ? 'Zuschuss Betrieb' : 'Rest Trinkgeld', (kt.zuschussBetriebCent || kt.restTrinkgeldCent) / 100);
+      paar('Abzüge', kt.summeAbzuegeCent / 100);
+      zwischentitel(u, 'Woher das Geld kommt');
+      paar('Trinkgeld Monat', kt.gesamtsummeCent / 100);
+      erg.sonderlisten.forEach(function (l) { paar(l.name + ' (' + tageText(l.tage) + ')', l.gesamtsummeCent / 100); });
+      erg.topfZuschlaege.forEach(function (x) { paar('Zuschlag Topf ' + abt[x.abteilung].name + ': ' + x.kommentar, x.cent / 100); });
+      paar('Zu verteilen', kt.zuVerteilenCent / 100, 'summe');
+      zwischentitel(u, 'Wohin es geht');
+      u.spalten = [{ t: 'Abteilung', b: 46 }, { t: 'Topf', f: EURO, r: true }, { t: 'Anteil', r: true }, { t: 'Stunden', f: ZEIT, r: true }, { t: 'je bew. Stunde', f: EURO4, r: true }, { t: 'In die Taschen', f: EURO, r: true, tasche: true }];
+      kopf(u, false);
+      erg.abteilungen.forEach(function (a) {
+        var g = gruppen.filter(function (x) { return x.abteilung.id === a.id; })[0];
+        zeile(u, [a.name, eur(a.topfCent), prozent(a.anteilBp), zeitwert(a.summeMinuten), eur(a.satzCentJeStunde, 4), g ? g.summeCent / 100 : 0]);
+      });
+      zeile(u, ['Summe', '', '', zeitwert(kt.minutenVerteilung), '', kt.summeAuszahlungCent / 100], 'summe');
+      u.spalten = [{ t: '', umbruch: true }, { t: '', r: true }, { t: '' }, { t: '' }, { t: '' }, { t: '' }];
+      zwischentitel(u, 'Kontrollsummen');
+      kt.pruefungen.forEach(function (p) { zeile(u, [p.name, p.ok ? '✓ stimmt' : '✗ STIMMT NICHT']); });
+      zeile(u, ['Summe der exakten Beträge', eur(kt.summeExaktCent)]); u.getRow(u.naechste - 1).getCell(2).numFmt = EURO;
+      zeile(u, ['Summe gerundet', kt.summeGerundetCent / 100]); u.getRow(u.naechste - 1).getCell(2).numFmt = EURO;
+      zeile(u, ['Stunden laut Export', zeitwert(kt.minutenExport)]); u.getRow(u.naechste - 1).getCell(2).numFmt = ZEIT;
+      zwischentitel(u, 'Wer');
+      zeile(u, ['erstellt von', k.erstelltVonName]); zeile(u, ['geprüft von', k.geprueftVonName || '']); zeile(u, ['freigegeben von', k.freigegebenVonName || '']);
+      var hinweise = d.import.warnungen.concat(erg.warnungen, erg.hinweise);
+      if (hinweise.length) { zwischentitel(u, 'Warnungen und Hinweise'); hinweise.forEach(function (w) { var r = zeile(u, [w.text]); u.mergeCells(r.number, 1, r.number, 6); r.getCell(1).alignment = { wrapText: true, vertical: 'top' }; r.height = 30; }); }
+
+      // 3. Rechnung je Abteilung
+      var rechenSpalten = [{ t: 'Personal-Nr.', b: 12 }, { t: 'Name', b: 30 }, { t: 'Std. Export', b: 12, f: ZEIT, r: true }, { t: 'Std. gewertet', b: 13, f: ZEIT, r: true }, { t: 'Stufe %', b: 9, r: true },
+        { t: 'bew. Stunden', b: 13, f: '0.00', r: true }, { t: 'Betrag exakt', b: 15, f: EURO4, r: true }, { t: 'Regeln', b: 52, umbruch: true }];
+      var bew = function (b) { return Number(TG.Bruch.von(b).durch(60).alsText(4).replace(',', '.')); };
+      function rechenBlatt(ws, a) {
+        a.zeilen.forEach(function (x) {
+          zeile(ws, [x.personalNr, x.name, zeitwert(x.minutenExport), zeitwert(x.minuten), x.faktorProzent, bew(x.bewerteteMinuten), eur(x.betragCent, 4), x.regeln.map(function (r) { return r.text; }).join('; ')]);
+        });
+        zeile(ws, ['', 'Summe', '', zeitwert(a.summeMinuten), '', bew(a.summeBewerteteMinuten), eur(a.summeBetragCent, 4), ''], 'summe');
+      }
+      var titelVon = function (a) { return prozent(a.anteilBp) + ' · Topf ' + euroB(a.topfCent) + (a.zuschlagCent ? ' (inkl. Zuschlag ' + euro(a.zuschlagCent) + ')' : '') + ' · ' + euroB(a.satzCentJeStunde, 3) + ' je bewertete Stunde'; };
+      erg.abteilungen.forEach(function (a) {
+        var ws = blatt('Rechnung ' + a.name, 'Rechnung ' + a.name + ' · ' + titelVon(a), rechenSpalten, true);
+        kopf(ws, true);
+        rechenBlatt(ws, a);
+      });
+      erg.sonderlisten.forEach(function (l, i) {
+        var ws = blatt('Liste ' + (i + 1) + ' ' + l.name, l.name + ' (' + tageText(l.tage) + ') · ' + euro(l.gesamtsummeCent), rechenSpalten, true);
+        l.abteilungen.filter(function (a) { return a.zeilen.length; }).forEach(function (a) {
+          zwischentitel(ws, a.name + ' · ' + titelVon(a));
+          kopf(ws, false);
+          rechenBlatt(ws, a);
+        });
+      });
+
+      // 4. Regeln und feste Anteile
+      if (kt.differenzen.length || erg.festeAnteile.length) {
+        var r = blatt('Regeln', 'Angewendete Regeln', [{ t: 'Name', b: 30 }, { t: 'Abteilung / Liste', b: 30 }, { t: 'Regel', b: 60, umbruch: true }, { t: 'Stunden', b: 11, r: true }], true);
+        if (kt.differenzen.length) {
+          kopf(r, true);
+          kt.differenzen.forEach(function (x) { zeile(r, [x.name, abt[x.abteilung].name + (x.liste !== 'haupt' ? ' · ' + x.listeName : ''), x.text, (x.deltaMin > 0 ? '+' : '') + std(x.deltaMin)]); });
+        }
+        if (erg.festeAnteile.length) {
+          zwischentitel(r, 'Feste Anteile');
+          r.spalten = [{ t: 'Name' }, { t: 'Liste' }, { t: 'Anteil' }, { t: 'Betrag', f: EURO4, r: true }];
+          kopf(r, false);
+          erg.festeAnteile.forEach(function (x) { zeile(r, [x.name, x.listeName, prozent(x.anteilBp), eur(x.betragCent, 4)]); });
+        }
+      }
+
+      return wb.xlsx.writeBuffer().then(function (puffer) {
+        var blob = new Blob([puffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        var url = URL.createObjectURL(blob);
+        var a = h('a', { href: url, download: 'Trinkgeld_' + monat + (k.status === 'freigegeben' ? '' : '_' + k.status.toUpperCase()) + '.xlsx' });
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+        return wb;
+      });
+    });
+  }
+
+  // ------------------------------------------------------------ für verwaltung.js
+  window.App = {
+    h: h, leere: leere, feld: feld, auswahl: auswahl, meldung: meldung, tabelle: tabelle, knopf: knopf, formular: formular, dialog: dialog,
+    api: api, darf: darf, rahmen: rahmen, ladeSeite: ladeSeite, fehlerSeite: fehlerSeite, SEITEN: SEITEN, ROLLEN: ROLLEN, zustand: zustand,
+    std: std, prozent: prozent, centAusText: centAusText, monatName: monatName, zeit: zeit, aktuellerMonat: aktuellerMonat, minutenAusEingabe: minutenAusEingabe,
+    stufenFelder: stufenFelder, ladeXlsx: ladeXlsx, abteilungsWahl: abteilungsWahl, zeige: zeige
+  };
+  document.addEventListener('DOMContentLoaded', zeige);
+})();
