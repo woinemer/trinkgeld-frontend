@@ -462,6 +462,10 @@
       kennzahl('Abzüge', euro(kt.summeAbzuegeCent)),
       kennzahl('Kontrollsummen', pruefOk ? '✓ stimmen' : '✗ Fehler', pruefOk ? 'gut' : 'schlecht')));
 
+    s4.push(h('div', { class: 'kontrollzeilen' },
+      h('div', {}, h('strong', { text: 'Trinkgeld: ' }), euro(kt.zuVerteilenCent) + ' zu verteilen = ' + euro(kt.summeAuszahlungCent) + ' in die Taschen + ' + euro(kt.summeAbzuegeCent) + ' Abzüge' +
+        (kt.zuschussBetriebCent ? ' − ' + euro(kt.zuschussBetriebCent) + ' Zuschuss Betrieb' : ' + ' + euro(kt.restTrinkgeldCent) + ' Rest') + (pruefOk ? ' ✓' : ' ✗')),
+      h('div', {}, h('strong', { text: 'Stunden: ' }), std(kt.minutenExport) + ' laut Export ' + (kt.minutenDifferenz < 0 ? '− ' : '+ ') + std(Math.abs(kt.minutenDifferenz || 0)) + ' durch Regeln = ' + std(kt.minutenVerteilung) + ' in der Verteilung' + (pruefOk ? ' ✓' : ' ✗'))));
     var gruppen = taschenGruppen(erg, abt, ma);
     s4.push(h('h3', { text: 'In die Taschen' }));
     gruppen.forEach(function (g) {
@@ -945,7 +949,7 @@
   // Abzug (alle), Pauschale im Monat und manuelle Zu-/Abschläge (Admin)
   function dialogPerson(monat, p, d, abt, urlaubstage, neu) {
     var mw = d.monatswerte[p.mitarbeiterId] || {};
-    var pauschalen = d.stammdaten.sonderregeln.filter(function (r) { return r.mitarbeiterId === p.mitarbeiterId && r.typ === 'pauschale'; });
+    var pauschalen = d.stammdaten.sonderregeln.filter(function (r) { return r.mitarbeiterId === p.mitarbeiterId && (r.typ === 'pauschale' || r.typ === 'fest'); });
     dialog(p.name, function (zu, fehler) {
       var abzug = h('input', { type: 'text', inputmode: 'decimal', value: p.abzugCent ? euro(p.abzugCent).replace(' €', '') : '' });
       var abzugK = h('input', { type: 'text', value: p.abzugKommentar || '', maxlength: '300' });
@@ -954,14 +958,14 @@
       var pFelder = [], kFelder = [];
       if (darf('admin')) {
         if (pauschalen.length) {
-          kinder.push(h('h3', { text: 'Pauschalstunden in diesem Monat' }));
-          kinder.push(h('p', { class: 'klein', text: 'Urlaubstage in diesem Monat laut Export: ' + (urlaubstage || 0) + '. Die Kürzung trägst du selbst ein.' }));
+          kinder.push(h('h3', { text: 'Pauschale und feste Stunden in diesem Monat' }));
+          kinder.push(h('p', { class: 'klein', text: 'Urlaubstage in diesem Monat laut Export: ' + (urlaubstage || 0) + '. Ist bei der Pauschale eine Kürzung je Urlaubstag hinterlegt, rechnet die App sie selbst; ein Wert hier ersetzt das für diesen Monat.' }));
           pauschalen.forEach(function (r) {
             var alt = (mw.pauschalen || []).filter(function (x) { return x.abteilung === r.abteilung; })[0];
             var wert = h('input', { type: 'text', value: alt ? std(alt.minuten) : '', placeholder: 'Standard ' + std(r.minuten) });
             var kom = h('input', { type: 'text', value: alt ? alt.kommentar : '', maxlength: '300' });
             pFelder.push({ r: r, wert: wert, kom: kom });
-            kinder.push(h('div', { class: 'reihe' }, feld(abt[r.abteilung].name + ': Stunden (leer = Standard ' + std(r.minuten) + ')', wert), feld('Kommentar', kom)));
+            kinder.push(h('div', { class: 'reihe' }, feld((r.typ === 'fest' ? 'Feste Stunden ' : 'Pauschale ') + abt[r.abteilung].name + ' (leer = Standard ' + std(r.minuten) + ')', wert), feld('Kommentar', kom)));
           });
         }
         kinder.push(h('h3', { text: 'Manueller Zu- oder Abschlag (Stunden)' }));
@@ -1057,8 +1061,16 @@
           var g = gruppen.filter(function (x) { return x.abteilung.id === a.id; })[0];
           return [a.name, prozent(a.anteilBp), euroB(a.topfCent), g ? String(g.personen.length) : '0', std(a.summeMinuten), euroB(a.satzCentJeStunde, 3), g ? euro(g.summeCent) : '–'];
         }), ['Summe', '', '', String(erg.personen.length), std(kt.minutenVerteilung), '', euro(kt.summeAuszahlungCent)]),
-      h('p', { class: 'klein', text: 'Summe der exakten Beträge ' + euroB(kt.summeExaktCent) + ' · gerundet ' + euro(kt.summeGerundetCent) + ' · Abzüge ' + euro(kt.summeAbzuegeCent) +
-        ' · Stunden laut Export ' + std(kt.minutenExport) + ' · Jede Person steht bei der Abteilung, in der sie unterschreibt.' }),
+      h('h2', { text: 'Kontrolle' }),
+      tabelle([{ t: '' }, { t: '', zahl: true }], [
+        ['Zu verteilen', euro(kt.zuVerteilenCent)],
+        ['In die Taschen', euro(kt.summeAuszahlungCent)],
+        ['Abzüge (einbehalten)', euro(kt.summeAbzuegeCent)],
+        [kt.zuschussBetriebCent ? 'Zuschuss Betrieb (durch Rundung mehr ausgezahlt)' : 'Rest Trinkgeld (durch Rundung nicht ausgezahlt)', euro(kt.zuschussBetriebCent || kt.restTrinkgeldCent)],
+        ['Stunden laut Export', std(kt.minutenExport)],
+        ['Änderung durch Regeln (Deckel, Pauschalen, Zu- und Abschläge)', (kt.minutenDifferenz < 0 ? '−' : '+') + std(Math.abs(kt.minutenDifferenz || 0))],
+        ['Stunden in der Verteilung', std(kt.minutenVerteilung)]]),
+      h('p', { class: 'klein', text: 'Jede Person steht bei der Abteilung, in der sie unterschreibt.' }),
       h('p', { class: pruefOk ? 'pruef-ok' : 'pruef-fehler', text: pruefOk ? '✓ Alle ' + kt.pruefungen.length + ' Kontrollsummen stimmen.'
         : '✗ KONTROLLSUMME STIMMT NICHT: ' + kt.pruefungen.filter(function (p) { return !p.ok; }).map(function (p) { return p.name; }).join('; ') }),
       h('div', { class: 'felder' },

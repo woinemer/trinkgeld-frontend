@@ -3,6 +3,17 @@
   'use strict';
   var A = window.App, h = A.h, api = A.api;
 
+  // Sonderregel als lesbarer Text
+  function regelText(r, name) {
+    var o = r.optionen || {};
+    var t = r.typ === 'deckel' ? 'Deckel ' + A.std(r.minuten) + ' h ' + (r.abteilung === '*' ? 'gesamt' : name(r.abteilung))
+      : r.typ === 'fest' ? 'Feste Stunden ' + A.std(r.minuten) + ' h ' + name(r.abteilung) + ' (statt gestempelt)'
+        : 'Pauschale ' + A.std(r.minuten) + ' h ' + name(r.abteilung);
+    if (o.abzugVon) t += ', abgezogen von ' + name(o.abzugVon);
+    if (o.kuerzungJeTagMin) t += ', minus ' + A.std(o.kuerzungJeTagMin) + ' h je Tag ' + o.kuerzungZeitart;
+    return t;
+  }
+
   function neuestesBis(liste, monat) {
     return liste.filter(function (x) { return x.gueltigAb <= monat; }).sort(function (a, b) { return a.gueltigAb < b.gueltigAb ? 1 : -1; })[0] || null;
   }
@@ -45,8 +56,8 @@
         jetzt ? name(jetzt.stammabteilung) : '–',
         [jetzt ? Object.keys(jetzt.stufen).map(function (id) { return name(id) + ' ' + jetzt.stufen[id] + ' %'; }).join(', ') : '–',
           spaeter.map(function (x) { return h('span', { class: 'hinweis', text: 'ab ' + A.monatName(x.gueltigAb) + ': ' + name(x.stammabteilung) + ', ' + Object.keys(x.stufen).map(function (id) { return name(id) + ' ' + x.stufen[id] + ' %'; }).join(', ') }); })],
-        regeln.map(function (r) { return h('div', { text: (r.typ === 'deckel' ? 'Deckel ' : 'Pauschale ') + A.std(r.minuten) + ' h ' + name(r.abteilung) + (r.gueltigBis ? ' (bis ' + A.monatName(r.gueltigBis) + ')' : '') }); }),
-        h('button', { type: 'button', class: 'mini', text: 'Bearbeiten', onclick: function () { bearbeite(m, jetzt, regeln, abt, monat, neu); } })];
+        regeln.map(function (r) { return h('div', { text: regelText(r, name) + (r.gueltigBis ? ' (bis ' + A.monatName(r.gueltigBis) + ')' : '') }); }),
+        h('button', { type: 'button', class: 'mini', text: 'Bearbeiten', onclick: function () { bearbeite(m, jetzt, regeln, abt, monat, neu, est); } })];
     });
 
     A.rahmen([h('h1', { text: 'Mitarbeiter' }),
@@ -55,13 +66,22 @@
       h('div', { class: 'karte' }, A.tabelle([{ t: 'Name' }, { t: 'Personal-Nr.' }, { t: 'Stammabteilung' }, { t: 'Stufen' }, { t: 'Sonderregeln' }, { t: '' }], zeilen))]);
   }
 
-  function bearbeite(m, jetzt, regeln, abt, monat, neu) {
+  function bearbeite(m, jetzt, regeln, abt, monat, neu, est) {
+    var name = function (id) { return abt[id] ? abt[id].name : id; };
     A.dialog(m.name, function (zu, fehler) {
       var fertig = function () { zu(); neu(); };
       var fName = h('input', { type: 'text', value: m.name, maxlength: '120' });
       var fAktiv = h('input', { type: 'checkbox', checked: m.aktiv });
       var fAb = h('input', { type: 'month', value: monat }), fAbt = A.abteilungsWahl(abt, jetzt ? jetzt.stammabteilung : ''), fStufen = A.stufenFelder(abt, jetzt ? jetzt.stufen : null);
-      var rTyp = A.auswahl([['deckel', 'Deckel (höchstens)'], ['pauschale', 'Pauschale (zusätzlich)']], 'deckel'), rAbt = A.abteilungsWahl(abt);
+      var rTyp = A.auswahl([['deckel', 'Deckel (höchstens so viele Stunden)'], ['fest', 'Feste Stunden (statt der gestempelten)'], ['pauschale', 'Pauschale (feste Stunden in einer weiteren Abteilung)']], 'deckel');
+      var aktive = Object.keys(abt).filter(function (id) { return abt[id].aktiv; }).map(function (id) { return [id, abt[id].name]; });
+      var rAbt = A.auswahl(aktive.concat([['*', 'alle Abteilungen zusammen (nur Deckel)']]), '', '– bitte wählen –');
+      var rVon = A.auswahl(aktive, '', 'nichts abziehen (kommt obendrauf)');
+      var rKuerz = h('input', { type: 'text', placeholder: 'z. B. 2:00, leer = keine' });
+      var rZeitart = A.auswahl(Object.keys(est.zeitarten).filter(function (z) { return !est.zeitarten[z]; }).map(function (z) { return [z, z]; }), est.zeitarten.Urlaub === false ? 'Urlaub' : '');
+      var nurPauschale = h('div', { hidden: true }, h('div', { class: 'reihe' }, A.feld('Stunden abziehen von', rVon), A.feld('Kürzung je Tag (Stunden)', rKuerz), A.feld('… für jeden Tag mit', rZeitart)),
+        h('p', { class: 'klein leise', text: 'Beispiel: 40:00 Pauschale im Service, abgezogen von der Verwaltung, minus 2:00 je Urlaubstag.' }));
+      rTyp.addEventListener('change', function () { nurPauschale.hidden = rTyp.value !== 'pauschale'; });
       var rStd = h('input', { type: 'text', placeholder: 'z. B. 198:00' }), rAb = h('input', { type: 'month', value: monat }), rKom = h('input', { type: 'text', maxlength: '300' });
       var nNr = h('input', { type: 'text', maxlength: '40' }), nQuelle = A.auswahl([['lohn-ag', 'lohn-ag.de'], ['gastromatic', 'Gastromatic']], 'gastromatic');
       return h('div', {}, fehler,
@@ -79,16 +99,31 @@
         h('h3', { text: 'Sonderregeln' }),
         regeln.length ? regeln.map(function (r) {
           var bis = h('input', { type: 'month', value: monat });
-          return h('div', { class: 'reihe' }, h('div', { class: 'feld', text: (r.typ === 'deckel' ? 'Deckel ' : 'Pauschale ') + A.std(r.minuten) + ' h, ' + abt[r.abteilung].name + ', seit ' + A.monatName(r.gueltigAb) + (r.kommentar ? ' (' + r.kommentar + ')' : '') }),
-            A.feld('letzter Monat', bis), h('div', { class: 'fest' }, A.knopf('Beenden', 'mini', fehler, function () { return api('sonderregelBeenden', { id: r.id, gueltigBis: bis.value }).then(fertig); })));
+          return h('div', { class: 'reihe' }, h('div', { class: 'feld', text: regelText(r, name) + ', seit ' + A.monatName(r.gueltigAb) + (r.kommentar ? ' (' + r.kommentar + ')' : '') }),
+            A.feld('letzter Monat', bis), h('div', { class: 'fest knoepfe' }, A.knopf('Beenden', 'mini', fehler, function () { return api('sonderregelBeenden', { id: r.id, gueltigBis: bis.value }).then(fertig); }),
+              A.knopf('Löschen', 'mini gefahr', fehler, function () {
+                if (!window.confirm('Regel ganz löschen? Das ist für falsch angelegte Regeln gedacht. Soll sie nur ab einem Monat nicht mehr gelten, stattdessen „Beenden“ wählen.')) return null;
+                return api('sonderregelLoeschen', { id: r.id }).then(fertig);
+              })));
         }) : h('p', { class: 'leise klein', text: 'Keine laufende Sonderregel.' }),
         h('div', { class: 'reihe' }, A.feld('Art', rTyp), A.feld('Abteilung', rAbt), A.feld('Stunden im Monat', rStd)),
+        nurPauschale,
         h('div', { class: 'reihe' }, A.feld('gilt ab Monat', rAb), A.feld('Kommentar', rKom)),
         h('div', { class: 'knoepfe' }, A.knopf('Sonderregel anlegen', '', fehler, function () {
           var min = A.minutenAusEingabe(rStd.value, false);
           if (min === null) throw new Error('Bitte Stunden als hh:mm eingeben.');
           if (!rAbt.value) throw new Error('Bitte die Abteilung wählen.');
-          return api('sonderregelAnlegen', { mitarbeiterId: m.id, typ: rTyp.value, abteilung: rAbt.value, minuten: min, gueltigAb: rAb.value, kommentar: rKom.value }).then(fertig);
+          var daten = { mitarbeiterId: m.id, typ: rTyp.value, abteilung: rAbt.value, minuten: min, gueltigAb: rAb.value, kommentar: rKom.value };
+          if (rTyp.value === 'pauschale') {
+            if (rVon.value) daten.abzugVon = rVon.value;
+            if (rKuerz.value.trim() !== '') {
+              var k = A.minutenAusEingabe(rKuerz.value, false);
+              if (k === null || k === 0) throw new Error('Kürzung je Tag: bitte Stunden als hh:mm eingeben.');
+              if (!rZeitart.value) throw new Error('Bitte die Zeitart für die Kürzung wählen.');
+              daten.kuerzungJeTagMin = k; daten.kuerzungZeitart = rZeitart.value;
+            }
+          }
+          return api('sonderregelAnlegen', daten).then(fertig);
         })),
         h('h3', { text: 'Weitere Personal-Nr. (z. B. nach dem Wechsel zu Gastromatic)' }),
         h('div', { class: 'reihe' }, A.feld('Personal-Nr.', nNr), A.feld('Quelle', nQuelle),
@@ -113,6 +148,7 @@
     var w = JSON.parse(JSON.stringify(aktuell.wert));
     var fehler = h('div', {});
     var fAb = h('input', { type: 'month', value: monat });
+    var fNachAbzug = h('input', { type: 'checkbox', checked: !!w.rundung.nachAbzug });
     var fRundung = A.auswahl([['halbe_euro', 'auf halbe und ganze Euro (unter 50 Cent ab, genau 50 bleibt, darüber auf)'], ['cent', 'nur auf Cent']], w.rundung.modus);
 
     var abtZeilen = [], abtKoerper = h('tbody', {});
@@ -163,7 +199,7 @@
     (w.feiertagslisten || []).forEach(ftZeile);
 
     function sammle() {
-      var aus = { abteilungen: [], zeitarten: {}, kostenstellen: {}, rundung: { modus: fRundung.value }, festeAnteile: [], feiertagslisten: [] };
+      var aus = { abteilungen: [], zeitarten: {}, kostenstellen: {}, rundung: { modus: fRundung.value, nachAbzug: fNachAbzug.checked }, festeAnteile: [], feiertagslisten: [] };
       festZeilen.forEach(function (z) {
         if (z.anteil.value.trim() === '' && !z.wer.value) return;
         if (!z.wer.value) throw new Error('Fester Anteil: bitte die Person wählen.');
@@ -225,7 +261,9 @@
           h('p', { class: 'klein leise', text: 'Für diese Tage schlägt die App in der Abrechnung eine eigene Liste vor. Angelegt wird sie erst dort; ohne Liste zählen die Tage ganz normal im Monat. Zum Entfernen Name und Tage leeren.' }),
           h('div', { class: 'tabelle-rahmen' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', { text: 'Name' }), h('th', { text: 'Tage (Tag.Monat)' }))), ftKoerper)),
           h('button', { type: 'button', text: 'Feiertagsliste hinzufügen', onclick: function () { ftZeile({ name: '', tage: [] }); } })),
-        h('div', { class: 'karte' }, h('h2', { text: 'Rundung der Auszahlung' }), A.feld('Regel', fRundung)),
+        h('div', { class: 'karte' }, h('h2', { text: 'Rundung der Auszahlung' }), A.feld('Regel', fRundung),
+          h('label', {}, fNachAbzug, ' Nach einem Abzug noch einmal runden'),
+          h('p', { class: 'klein leise', text: 'Beispiel: 124,00 € minus 12,30 € Abzug ergibt 111,70 €. Mit Haken kommen 112,00 € in die Tasche, ohne Haken 111,70 €. Die Differenz steht als Zuschuss Betrieb oder Rest Trinkgeld in der Aufstellung.' })),
         h('div', { class: 'karte' }, fehler, h('div', { class: 'reihe' }, A.feld('Änderung gilt ab Monat', fAb),
           h('div', { class: 'fest' }, h('button', { type: 'submit', class: 'haupt', text: 'Einstellungen speichern' }))))]),
       h('div', { class: 'karte' }, h('h2', { text: 'Bisherige Stände' }), h('ul', {}, d.einstellungen.map(function (e) { return h('li', { text: 'gültig ab ' + A.monatName(e.gueltigAb) }); })))]);

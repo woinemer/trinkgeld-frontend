@@ -135,6 +135,8 @@ td .hinweis { display: block; font-size: .8125rem; color: var(--warn); }
 .kennzahl.gut .wert { color: var(--gut); }
 .kennzahl.schlecht .wert { color: var(--fehler); }
 h4.gruppe + .tabelle-rahmen td:first-child { min-width: 11rem; }
+.kontrollzeilen { border: 1px solid var(--linie); border-left: 4px solid var(--gut); border-radius: 6px; padding: .6rem .8rem; margin: 0 0 1rem; font-size: .9375rem; font-variant-numeric: tabular-nums; }
+.kontrollzeilen div + div { margin-top: .25rem; }
 h4.gruppe { font-family: var(--schrift-titel); font-size: 1.05rem; margin: 1.25rem 0 .4rem; padding-bottom: .25rem; border-bottom: 2px solid var(--gold); }
 th.tasche, td.tasche { background: var(--gold-hell); font-weight: 700; font-size: 1.05em; border-left: 2px solid var(--gold); }
 th.tasche { color: var(--text); }
