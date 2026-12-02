@@ -92,6 +92,8 @@ input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible
 .reihe > .feld { flex: 1 1 160px; margin: 0; }
 .reihe > .fest { flex: 0 0 auto; }
 .knoepfe { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+.tagesliste .knoepfe + .feld { margin-top: 1.25rem; }
+.tagesliste details.tage { margin: .25rem 0 .5rem; }
 button { font: inherit; padding: .5rem .9rem; border-radius: 6px; border: 1px solid var(--feld-rand); background: var(--knopf-bg); color: var(--text); cursor: pointer; }
 button:hover { background: var(--knopf-hover); }
 button.haupt { background: var(--akzent); border-color: var(--akzent); color: var(--akzent-text); font-weight: 600; }

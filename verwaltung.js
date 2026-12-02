@@ -157,10 +157,11 @@
       var z = { id: h('input', { type: 'text', value: a.id, disabled: !neuZeile, maxlength: '40' }), name: h('input', { type: 'text', value: a.name, maxlength: '60' }),
         anteil: h('input', { type: 'text', inputmode: 'decimal', value: String(a.anteilBp / 100).replace('.', ',') }),
         aktiv: h('input', { type: 'checkbox', checked: a.aktiv }),
+        tagesgenau: h('input', { type: 'checkbox', checked: a.tagesgenau === true, title: 'Mit Tagesliste: Trinkgeld eines Tages nur an die, die an dem Tag gearbeitet haben' }),
         genau: A.auswahl([['minute', 'auf die Minute'], ['stunde', 'ganze Stunden, Minuten abschneiden']], a.stundenGenauigkeit),
         stufen: h('input', { type: 'text', value: a.stufen.join(', ') }) };
       abtZeilen.push(z);
-      abtKoerper.appendChild(h('tr', {}, h('td', {}, z.id), h('td', {}, z.name), h('td', {}, z.anteil), h('td', {}, z.aktiv), h('td', {}, z.genau), h('td', {}, z.stufen)));
+      abtKoerper.appendChild(h('tr', {}, h('td', {}, z.id), h('td', {}, z.name), h('td', {}, z.anteil), h('td', {}, z.aktiv), h('td', {}, z.tagesgenau), h('td', {}, z.genau), h('td', {}, z.stufen)));
     }
     w.abteilungen.forEach(function (a) { abtZeile(a, false); });
 
@@ -223,7 +224,7 @@
         if (!isFinite(anteil) || anteil < 0 || Math.round(anteil * 100) !== anteil * 100 && Math.abs(Math.round(anteil * 100) - anteil * 100) > 1e-6) throw new Error('Anteil von ' + z.name.value + ' ist ungültig (höchstens zwei Nachkommastellen).');
         var stufen = z.stufen.value.split(/[,;\s]+/).filter(Boolean).map(function (s) { return Number(s); });
         if (!stufen.length || stufen.some(function (s) { return !Number.isInteger(s) || s < 1; })) throw new Error('Stufen von ' + z.name.value + ': bitte ganze Prozentzahlen, durch Komma getrennt.');
-        aus.abteilungen.push({ id: z.id.value.trim(), name: z.name.value.trim(), anteilBp: Math.round(anteil * 100), aktiv: z.aktiv.checked, stundenGenauigkeit: z.genau.value, stufen: stufen });
+        aus.abteilungen.push({ id: z.id.value.trim(), name: z.name.value.trim(), anteilBp: Math.round(anteil * 100), aktiv: z.aktiv.checked, tagesgenau: z.tagesgenau.checked, stundenGenauigkeit: z.genau.value, stufen: stufen });
       });
       zaZeilen.forEach(function (z) { if (z.name.value.trim()) aus.zeitarten[z.name.value.trim()] = z.zaehlt.checked; });
       kstZeilen.forEach(function (z) {
@@ -243,8 +244,8 @@
         });
       }, [
         h('div', { class: 'karte' }, h('h2', { text: 'Abteilungen und Aufteilung' }),
-          h('p', { class: 'klein leise', text: 'Die Anteile der aktiven Abteilungen müssen zusammen 100 % ergeben. Abteilungen werden nicht gelöscht, nur deaktiviert.' }),
-          h('div', { class: 'tabelle-rahmen' }, h('table', {}, h('thead', {}, h('tr', {}, ['Kennung', 'Name', 'Anteil %', 'aktiv', 'Stunden', 'Stufen in %'].map(function (t) { return h('th', { text: t }); }))), abtKoerper)),
+          h('p', { class: 'klein leise', text: 'Die Anteile der aktiven Abteilungen müssen zusammen 100 % ergeben. Abteilungen werden nicht gelöscht, nur deaktiviert. „tagesgenau“: Ist für einen Monat eine Tagesliste eingeschaltet, bekommt das Trinkgeld eines Tages in dieser Abteilung nur, wer an dem Tag dort gearbeitet hat. Ohne Haken verteilt die Abteilung ihren Topf wie bisher nach Monatsstunden.' }),
+          h('div', { class: 'tabelle-rahmen' }, h('table', {}, h('thead', {}, h('tr', {}, ['Kennung', 'Name', 'Anteil %', 'aktiv', 'tagesgenau', 'Stunden', 'Stufen in %'].map(function (t) { return h('th', { text: t }); }))), abtKoerper)),
           h('button', { type: 'button', text: 'Abteilung hinzufügen', onclick: function () { abtZeile({ id: '', name: '', anteilBp: 0, aktiv: true, stundenGenauigkeit: 'minute', stufen: [100] }, true); } })),
         h('div', { class: 'karte' }, h('h2', { text: 'Zeitarten' }),
           h('p', { class: 'klein leise', text: 'Nur angekreuzte Zeitarten zählen als gearbeitete Stunden. Taucht im Export eine unbekannte Zeitart auf, stoppt die Berechnung.' }),
