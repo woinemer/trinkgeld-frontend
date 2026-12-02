@@ -796,7 +796,8 @@
           var texte = [];
           if (deckelMin !== null) texte.push('Deckel ' + std(deckelMin) + ' h');
           pauschalen.forEach(function (p) { texte.push('Pauschale ' + std(p.minuten) + ' h ' + abt[p.abteilung].name); });
-          zusatzInfo.textContent = texte.length ? 'Wird nach dem Übernehmen angelegt: ' + texte.join(', ') : '';
+          zusatzInfo.textContent = !texte.length ? '' : darf('admin') ? 'Wird nach dem Übernehmen angelegt: ' + texte.join(', ')
+            : 'Wird nicht übernommen: Deckel und Pauschalen kann nur ein Admin anlegen (unter „Mitarbeiter“). Bitte dem Admin mitteilen: ' + texte.join(', ');
           zusatzInfo.hidden = !texte.length;
         },
         el: h('fieldset', { class: 'einordnen' }, legende,
@@ -887,23 +888,38 @@
       return api('mitarbeiterListe').then(function (liste) {
         var idVon = {};
         liste.mitarbeiter.forEach(function (m) { (m.nummern || []).forEach(function (n) { if (n.quelle === d.kopf.quelle) idVon[n.nr] = m.id; }); });
-        var kette = Promise.resolve(), stamm = {};
-        liste.historie.forEach(function (hh) { stamm[hh.mitarbeiterId] = hh.stammabteilung; });
+        var kette = Promise.resolve(), stamm = {}, stammAb = {}, offen = [];
+        // Stammabteilung, die in diesem Monat gilt (wie der Server): jüngster Stand bis einschließlich Monat
+        liste.historie.forEach(function (hh) {
+          if (hh.gueltigAb > monat) return;
+          if (stammAb[hh.mitarbeiterId] === undefined || hh.gueltigAb >= stammAb[hh.mitarbeiterId]) { stammAb[hh.mitarbeiterId] = hh.gueltigAb; stamm[hh.mitarbeiterId] = hh.stammabteilung; }
+        });
+        // Jede Regel einzeln anlegen: scheitert eine, werden die übrigen trotzdem angelegt und die offene gemeldet
+        function lege(e, was, daten) {
+          kette = kette.then(function () { return api('sonderregelAnlegen', daten); }).catch(function (f) { offen.push(e.personalNr + ': ' + was + ' (' + f.message + ')'); });
+        }
         mit.forEach(function (e) {
           var id = idVon[e.personalNr];
           if (!id) return;
-          if (e.extras.deckel !== null) kette = kette.then(function () { return api('sonderregelAnlegen', { mitarbeiterId: id, typ: 'deckel', abteilung: stamm[id], minuten: e.extras.deckel, gueltigAb: monat, kommentar: 'aus Vorbelegung' }); });
-          e.extras.pauschalen.forEach(function (p) { kette = kette.then(function () { return api('sonderregelAnlegen', { mitarbeiterId: id, typ: 'pauschale', abteilung: p.abteilung, minuten: p.minuten, gueltigAb: monat, kommentar: 'aus Vorbelegung' }); }); });
+          if (e.extras.deckel !== null) {
+            if (!stamm[id]) offen.push(e.personalNr + ': Deckel ' + std(e.extras.deckel) + ' h (Abteilung für diesen Monat unbekannt)');
+            else lege(e, 'Deckel ' + std(e.extras.deckel) + ' h', { mitarbeiterId: id, typ: 'deckel', abteilung: stamm[id], minuten: e.extras.deckel, gueltigAb: monat, kommentar: 'aus Vorbelegung' });
+          }
+          e.extras.pauschalen.forEach(function (p) { lege(e, 'Pauschale ' + std(p.minuten) + ' h', { mitarbeiterId: id, typ: 'pauschale', abteilung: p.abteilung, minuten: p.minuten, gueltigAb: monat, kommentar: 'aus Vorbelegung' }); });
         });
-        return kette;
-      });
+        return kette.then(function () { return offen; });
+      }, function (f) { return ['Deckel und Pauschalen (' + f.message + ')']; });
     }
 
     return h('div', {},
       h('p', { text: unbekannt.length + ' Personal-Nummer(n) aus dem Export sind noch nicht bekannt. Ohne Einordnung wird nicht gerechnet.' }),
       vorbelegung,
       formular(fehler, function () {
-        return api('neueMitarbeiterEinordnen', { monat: monat, eintraege: eintraege.map(function (e) { return e.wert(); }) }).then(legeRegelnAn).then(neu);
+        return api('neueMitarbeiterEinordnen', { monat: monat, eintraege: eintraege.map(function (e) { return e.wert(); }) }).then(legeRegelnAn).then(function (offen) {
+          return neu().then(function () {
+            if (offen && offen.length) window.alert('Die Personen sind eingeordnet. Nicht angelegt wurden (Personal-Nr.): ' + offen.join('; ') + '. Bitte unter „Mitarbeiter“ nachtragen.');
+          });
+        });
       }, [eintraege.map(function (e) { return e.el; }), fehler,
         h('div', { class: 'knoepfe' }, h('button', { type: 'submit', class: 'haupt', text: darf('admin') ? 'Übernehmen' : 'Dem Admin vorschlagen' }))]));
   }
