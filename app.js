@@ -76,7 +76,10 @@
       h('tbody', {}, zeilen.map(function (z) {
         return h('tr', {}, z.map(function (w, i) { return h('td', { class: kl(kopf[i]) }, w); }));
       })),
-      fuss ? h('tfoot', {}, h('tr', {}, fuss.map(function (w, i) { return h('td', { class: kl(kopf[i]) }, w); }))) : null));
+      // fuss: eine Summenzeile oder mehrere (Liste von Zeilen)
+      fuss ? h('tfoot', {}, (Array.isArray(fuss[0]) ? fuss : [fuss]).map(function (f) {
+        return h('tr', {}, f.map(function (w, i) { return h('td', { class: kl(kopf[i]) }, w); }));
+      })) : null));
   }
 
   // ------------------------------------------------------------ Formatierung
@@ -526,11 +529,11 @@
       return tabelle([{ t: 'Name' }, { t: 'Std. Export', zahl: true }, { t: 'Std. gewertet', zahl: true }, { t: 'Stufe', zahl: true }, { t: 'bew. Std.', zahl: true }].concat(tg ? [{ t: 'Tagesfaktor', zahl: true }] : [], [{ t: 'Betrag exakt', zahl: true }]),
         a.zeilen.map(function (z) {
           return [[z.name, z.regeln.map(function (r) { return h('span', { class: 'hinweis', text: r.text }); })],
-            std(z.minutenExport), std(z.minuten), z.faktorProzent + ' %', zahlB(TG.Bruch.von(z.bewerteteMinuten).durch(60), 2)].concat(tg ? [z.tagesfaktor === null ? '–' : zahlB(z.tagesfaktor, 3)] : [], [euroB(z.betragCent, 4)]);
+            std(z.minutenExport), std(z.minuten), z.faktorProzent + ' %', zahlB(TG.Bruch.von(z.bewerteteMinuten).durch(60), 2)].concat(tg ? [z.tagesfaktor === null ? '–' : zahlB(z.tagesfaktor, 4)] : [], [euroB(z.betragCent, 4)]);
         }), ['Summe', '', std(a.summeMinuten), '', zahlB(TG.Bruch.von(a.summeBewerteteMinuten).durch(60), 2)].concat(tg ? [''] : [], [euroB(a.summeBetragCent)]));
     };
     var abtTitel = function (a) {
-      return a.name + ' · ' + prozent(a.anteilBp) + ' · Topf ' + euroB(a.topfCent) + (a.zuschlagCent ? ' (inkl. Zuschlag ' + euro(a.zuschlagCent) + ')' : '') + ' · ' + euroB(a.satzCentJeStunde, 3) + ' je bewertete Stunde';
+      return a.name + ' · ' + prozent(a.anteilBp) + ' · Topf ' + euroB(a.topfCent) + (a.zuschlagCent ? ' (inkl. Zuschlag ' + euro(a.zuschlagCent) + ')' : '') + ' · ' + satzText(a);
     };
     erg.abteilungen.forEach(function (a) {
       det.push(h('h3', { text: abtTitel(a) }));
@@ -546,7 +549,7 @@
         det.push(abtTabelle(a));
       });
     });
-    if (erg.tagesmodus) det.push(h('h3', { text: 'Tage' }), tageTabelle(erg));
+    if (mitTagen(erg)) det.push(h('h3', { text: 'Tage' }), tageTabelle(erg));
     if (erg.festeAnteile.length) {
       det.push(h('h3', { text: 'Feste Anteile' }));
       det.push(tabelle([{ t: 'Name' }, { t: 'Liste' }, { t: 'Anteil', zahl: true }, { t: 'Betrag exakt', zahl: true }], erg.festeAnteile.map(function (x) {
@@ -595,9 +598,14 @@
   // Trinkgeld je Tag: wahlweise hochladen; ein Admin schaltet die tagesgenaue Verteilung ein und aus
   function baueTagesliste(monat, d, offen, neu) {
     var tt = d.zusatz.tagesTrinkgeld || null, k = d.kopf, aus = h('div', {}), kinder = [];
+    // Welche Abteilungen tagesgenau sind: aus den Stammdaten der Rechnung (bei freigegebenen Monaten der Stand der Freigabe),
+    // sonst aus dem Kopf (kommt auch, wenn noch nicht gerechnet werden kann, z. B. ohne Monatssumme)
     var est = d.stammdaten ? d.stammdaten.einstellungen : null;
-    var genau = est ? est.abteilungen.filter(function (a) { return a.aktiv && a.tagesgenau; }) : [];
-    var namenGenau = genau.map(function (a) { return a.name; }).join(' und ');
+    var genau = est ? est.abteilungen.filter(function (a) { return a.aktiv && a.tagesgenau === true; }).map(function (a) { return a.name; })
+      : (k.tagesgenauAbteilungen || null);
+    var bekannt = genau !== null;
+    if (!genau) genau = [];
+    var namenGenau = genau.join(' und ');
     kinder.push(h('h3', { text: 'Trinkgeld je Tag (wahlweise)' }));
     kinder.push(h('p', { class: 'klein leise', text: 'Mit einer Liste des Trinkgelds jedes Tages lässt sich tagesgenau verteilen: ' +
       (genau.length ? 'In ' + namenGenau : 'In den Abteilungen, die in den Einstellungen als tagesgenau markiert sind,') +
@@ -606,18 +614,30 @@
     if (tt) {
       var tage = Object.keys(tt.tage).sort(), inListe = {};
       d.zusatz.sonderlisten.forEach(function (l) { l.tage.forEach(function (t) { inListe[t] = l.name; }); });
-      kinder.push(h('p', {}, h('strong', { text: tt.aktiv ? 'Tagesgenaue Verteilung ist eingeschaltet. ' : 'Tagesgenaue Verteilung ist aus. ' }),
+      var ohneGenau = bekannt && !genau.length;
+      kinder.push(h('p', {}, h('strong', { text: !tt.aktiv ? 'Tagesgenaue Verteilung ist aus. '
+        : (ohneGenau ? 'Tagesliste ist eingeschaltet, verteilt wird aber nach Monatsstunden. ' : 'Tagesgenaue Verteilung ist eingeschaltet. ') }),
         'Tagesliste mit ' + tage.length + ' Tagen, Summe ' + euro(tt.summeCent) + (tt.datei ? ', Datei ' + tt.datei : '') +
         (tt.hochgeladenAm ? ', hochgeladen am ' + zeit(tt.hochgeladenAm) : '') + '.' +
-        (tt.aktiv ? '' : ' Gerechnet wird mit der Summe oben.')));
-      if (tt.aktiv && est && !genau.length) kinder.push(meldung('warn', 'In den Einstellungen ist keine Abteilung als tagesgenau markiert. Bis dahin wird trotz Tagesliste monatlich verteilt.'));
+        (tt.aktiv ? ' Gerechnet wird mit der Summe der Tagesliste.' : ' Gerechnet wird mit der Summe oben.')));
+      // Ohne tagesgenaue Abteilung bringt die Tagesliste nur ihre Summe; das schon vor dem Einschalten sagen
+      if (ohneGenau && offen) {
+        kinder.push(meldung('warn', 'In den Einstellungen, die für ' + monatName(monat) + ' gelten, ist keine Abteilung als „tagesgenau“ markiert. ' +
+          (tt.aktiv ? 'Deshalb kommt nur die Summe aus der Tagesliste; verteilt wird wie bisher nach Monatsstunden. ' : 'Eingeschaltet würde nur die Summe aus der Tagesliste übernommen; verteilt würde weiter nach Monatsstunden. ') +
+          'Für eine tagesgenaue Verteilung unter „Einstellungen“ bei den Abteilungen „tagesgenau“ anhaken und mit „Änderung gilt ab Monat“ ' + monatName(monat) + ' speichern.'));
+      } else if (ohneGenau && tt.aktiv) {
+        // Gesperrter Monat: Stand der Freigabe, nichts mehr zu tun
+        kinder.push(meldung('info', 'Bei der Freigabe war für ' + monatName(monat) + ' keine Abteilung als „tagesgenau“ markiert. Die Tagesliste hat nur die Summe geliefert; verteilt wurde nach Monatsstunden.'));
+      }
       (tt.warnungen || []).forEach(function (w) { kinder.push(meldung('warn', w.text)); });
       // Monatsmodus: eingetippte Summen und Tagesliste getrennt; zeigen, wenn sie nicht zusammenpassen (z. B. Feiertag doppelt gezählt)
       if (!tt.aktiv && k.gesamtsummeCent !== null) {
         var sonder = d.zusatz.sonderlisten.reduce(function (x, l) { return x + (l.gesamtsummeCent || 0); }, 0);
-        if (k.gesamtsummeCent + sonder !== tt.summeCent) {
-          kinder.push(meldung('warn', 'Monatssumme ' + euro(k.gesamtsummeCent) + (d.zusatz.sonderlisten.length ? ' + Sonderlisten ' + euro(sonder) : '') + ' = ' + euro(k.gesamtsummeCent + sonder) +
-            ', die Tagesliste ergibt ' + euro(tt.summeCent) + '. Ist die gezählte Summe bewusst anders, ist nichts zu tun; sonst prüfen, ob ein Tag doppelt oder gar nicht gezählt wird.'));
+        var eingetragen = k.gesamtsummeCent + sonder, diff = tt.summeCent - eingetragen;
+        if (diff !== 0) {
+          kinder.push(meldung('warn', 'Eingetragen ist ' + (d.zusatz.sonderlisten.length ? 'die Monatssumme ' + euro(k.gesamtsummeCent) + ' + Sonderlisten ' + euro(sonder) + ' = ' + euro(eingetragen)
+            : 'die Monatssumme ' + euro(eingetragen)) + '. Die Tagesliste ergibt ' + euro(tt.summeCent) + ', also ' + euro(Math.abs(diff)) + (diff > 0 ? ' mehr' : ' weniger') + '. ' +
+            'Ist die gezählte Summe bewusst anders, ist nichts zu tun; sonst prüfen, ob ein Tag doppelt oder gar nicht gezählt wird.'));
         }
       }
       kinder.push(h('details', { class: 'tage' }, h('summary', {}, 'Tage ansehen (' + tage.length + ')'),
@@ -628,6 +648,16 @@
         var knoepfe = [];
         if (darf('admin')) {
           knoepfe.push(knopf(tt.aktiv ? 'Tagesgenaue Verteilung ausschalten' : 'Tagesgenau verteilen', tt.aktiv ? '' : 'haupt', aus, function () {
+            // Vor dem Einschalten sagen, was sich ändert: die Summe kommt dann aus der Tagesliste
+            if (!tt.aktiv) {
+              var frage = [];
+              if (ohneGenau) frage.push('Für ' + monatName(monat) + ' ist keine Abteilung als „tagesgenau“ markiert. Es würde nur die Summe aus der Tagesliste übernommen und weiter nach Monatsstunden verteilt.');
+              if (k.gesamtsummeCent !== null && k.summeAusTagenCent !== null && k.summeAusTagenCent !== undefined && k.summeAusTagenCent !== k.gesamtsummeCent) {
+                frage.push('Gerechnet wird dann mit der Summe der Tagesliste (' + euro(k.summeAusTagenCent) + ') statt der eingetragenen Monatssumme (' + euro(k.gesamtsummeCent) + '), ' +
+                  euro(Math.abs(k.summeAusTagenCent - k.gesamtsummeCent)) + (k.summeAusTagenCent > k.gesamtsummeCent ? ' mehr.' : ' weniger.'));
+              }
+              if (frage.length && !window.confirm(frage.join('\n\n') + '\n\nTrotzdem einschalten?')) return null;
+            }
             return api('tagesModusSetzen', { monat: monat, aktiv: !tt.aktiv }).then(neu);
           }));
         }
@@ -834,16 +864,26 @@
       h('summary', {}, h('strong', { text: 'Sonderlisten und Topf-Zuschläge' }), h('span', { class: 'leise', text: anzahl ? ' · ' + anzahl + ' eingetragen' : ((d.feiertagsVorschlaege || []).length ? ' · für diesen Monat ist eine Feiertagsliste vorgesehen' : ' · optional') })), kinder);
   }
 
-  // Tagesmodus: woraus der Topf einer tagesgenauen Abteilung besteht
+  // Euro je bewertete Stunde; bei einer tagesgenauen Abteilung ist das der Durchschnitt über alle Tage
+  function satzText(a) { return (a.tagesgenau === true ? 'Ø ' : '') + euroB(a.satzCentJeStunde, 3) + ' je bewertete Stunde'; }
+  // Tagesmodus: woraus der Topf einer tagesgenauen Abteilung besteht und wie sich ein Betrag ergibt
   function tagesTeile(a) {
     if (a.tagesgenau !== true) return null;
     var grund = [a.tageOhneStunden.length ? 'Tage, an denen niemand in der Abteilung gestempelt hat' : null, a.zuschlagCent > 0 ? 'Zuschlag' : null].filter(Boolean).join(', ');
     var kuerzung = a.kuerzungFaktor ? ' Der negative Zuschlag von ' + euro(a.zuschlagCent) + ' kürzt jeden Betrag der Abteilung um ' +
       zahlB(TG.Bruch.von(1).minus(a.kuerzungFaktor).mal(100), 2) + ' %; das ist oben schon eingerechnet.' : '';
+    var mitMonat = !TG.Bruch.von(a.monatsteilCent).istNull(), gh = TG.Bruch.von(a.summeBewerteteMinuten).durch(60), formel = '';
+    if (!gh.istNull()) {
+      var proTag = euroB(TG.Bruch.von(a.tagesteilCent).durch(gh), 4);
+      formel = ' Je Person: Betrag exakt = bew. Std. × ' + (mitMonat ? '(' + proTag + ' × Tagesfaktor + ' + euroB(TG.Bruch.von(a.monatsteilCent).durch(gh), 4) + ')' : 'Ø ' + proTag + ' × Tagesfaktor') + '.' +
+        ' Gerechnet wird mit den ungerundeten Werten; mit den gezeigten, gerundeten Zahlen nachgerechnet weicht es um wenige Cent ab.';
+    }
     return h('p', { class: 'klein leise', text: 'Tagesgenau: ' + euroB(a.tagesteilCent) + ' nach Tagen verteilt' +
-      (TG.Bruch.von(a.monatsteilCent).istNull() ? '' : ' + ' + euroB(a.monatsteilCent) + ' nach allen Stunden (' + grund + ')') +
-      ' = Topf ' + euroB(a.topfCent) + '.' + kuerzung + ' Tagesfaktor 1: Die Stunden waren so viel wert wie der Durchschnitt; über 1: mehr an starken Tagen gearbeitet.' });
+      (mitMonat ? ' + ' + euroB(a.monatsteilCent) + ' nach allen Stunden (' + grund + ')' : '') +
+      ' = Topf ' + euroB(a.topfCent) + '.' + kuerzung + formel + ' Tagesfaktor 1: Die Stunden waren so viel wert wie der Durchschnitt; über 1: mehr an starken Tagen gearbeitet.' });
   }
+  // Tage-Tabelle und Tagesfaktor nur, wenn im Tagesmodus mindestens eine Abteilung tagesgenau verteilt
+  function mitTagen(erg) { return !!erg.tagesmodus && (erg.tage || []).some(function (t) { return Object.keys(t.abteilungen).length > 0; }); }
   // Tagesmodus: je Tag Trinkgeld und je tagesgenauer Abteilung Topf, bewertete Stunden und Euro je bewertete Stunde
   function tageSpalten(erg) {
     var ids = [], namen = {}, mitListe = false;
@@ -858,10 +898,9 @@
   function tageTabelle(erg) {
     var sp = tageSpalten(erg);
     var kopf = [{ t: 'Datum' }, { t: 'Tag' }, { t: 'Trinkgeld', zahl: true }].concat(sp.mitListe ? [{ t: 'Liste' }] : []);
-    sp.ids.forEach(function (id) { kopf.push({ t: 'Topf ' + sp.namen[id], zahl: true }, { t: 'bew. Std.', zahl: true }, { t: '€ je bew. Std.', zahl: true }); });
-    var summe = 0;
+    sp.ids.forEach(function (id) { kopf.push({ t: 'Topf ' + sp.namen[id], zahl: true }, { t: 'bew. Std. ' + sp.namen[id], zahl: true }, { t: '€ je bew. Std. ' + sp.namen[id], zahl: true }); });
+    var s = tageSummen(erg, sp);
     var zeilen = erg.tage.map(function (t) {
-      summe += t.cent;
       var z = [datumText(t.datum), wochentag(t.datum), euro(t.cent)].concat(sp.mitListe ? [t.liste === 'haupt' ? '' : t.listeName] : []);
       sp.ids.forEach(function (id) {
         var x = t.abteilungen[id];
@@ -870,14 +909,39 @@
       });
       return z;
     });
-    var fuss = ['Summe', '', euro(summe)].concat(sp.mitListe ? [''] : []);
-    sp.ids.forEach(function () { fuss.push('', '', ''); });
-    return h('div', {}, tabelle(kopf, zeilen, fuss),
-      h('p', { class: 'klein leise', text: '„niemand da“: An diesem Tag gibt es in der Abteilung keine bewerteten Stunden (niemand gestempelt, oder durch Regeln weggefallen); der Anteil wird nach allen Stunden verteilt. ' +
-        'Bewertete Stunden nach den Regeln: Gekürzte Stunden verkleinern alle Tage einer Person gleichmäßig. ' +
-        '€ je bew. Std.: so viel hat eine bewertete Stunde an diesem Tag bekommen. Stunden ohne Tag (Pauschale, feste Stunden über den gestempelten) bekommen den Durchschnitt aller Tage; ' +
-        'dafür geht von jedem Tag ein Teil ab. Deshalb ist der Satz dann etwas kleiner als Topf ÷ bew. Std. Ein negativer Zuschlag ist ebenfalls eingerechnet.' }));
+    var fuss = s.map(function (x) {
+      var z = [x.name, '', euro(x.cent)].concat(sp.mitListe ? [''] : []);
+      sp.ids.forEach(function (id) { z.push(x.topf ? euroB(x.topf[id]) : '', x.gew ? zahlB(x.gew[id].durch(60), 2) : '', ''); });
+      return z;
+    });
+    return h('div', {}, tabelle(kopf, zeilen, fuss), h('p', { class: 'klein leise', text: TAGE_LEGENDE }));
   }
+  // Spaltensummen der Tage-Tabelle, exakt und je Liste: Die Töpfe einer Liste ergeben den Topf der Abteilung in dieser Liste.
+  // Mit Sonderlisten: eine Zeile je Liste und zum Schluss das Trinkgeld aller Tage.
+  function tageSummen(erg, sp) {
+    var listen = [], nach = {};
+    erg.tage.forEach(function (t) {
+      var s = nach[t.liste];
+      if (!s) {
+        s = nach[t.liste] = { liste: t.liste, name: t.listeName, cent: 0, topf: {}, gew: {} };
+        sp.ids.forEach(function (id) { s.topf[id] = TG.Bruch.von(0); s.gew[id] = TG.Bruch.von(0); });
+        if (t.liste === 'haupt') listen.unshift(s); else listen.push(s);
+      }
+      s.cent += t.cent;
+      sp.ids.forEach(function (id) { var x = t.abteilungen[id]; if (x) { s.topf[id] = s.topf[id].plus(x.topfCent); s.gew[id] = s.gew[id].plus(x.bewerteteMinuten); } });
+    });
+    if (listen.length < 2) { if (listen.length) listen[0].name = 'Summe'; return listen; }
+    listen.forEach(function (s) { s.name = 'Summe ' + s.name; });
+    listen.push({ name: 'Alle Tage', cent: listen.reduce(function (x, s) { return x + s.cent; }, 0), topf: null, gew: null });
+    return listen;
+  }
+  var TAGE_LEGENDE = 'Topf: Anteil der Abteilung am Trinkgeld des Tages; die Summe ist der Topf der Abteilung ohne Zuschläge (mit Sonderlisten je Liste). ' +
+    'Eine Schicht zählt für den Tag, an dem sie beginnt, auch über Mitternacht. ' +
+    '„niemand da“: An diesem Tag gibt es in der Abteilung keine bewerteten Stunden (niemand gestempelt, oder durch Regeln weggefallen); der Anteil wird nach allen Stunden verteilt. ' +
+    'Bewertete Stunden nach den Regeln: Gekürzte Stunden verkleinern alle Tage einer Person gleichmäßig. Stunden ohne Tag (Pauschale, feste Stunden über den gestempelten) stehen in keiner Zeile; ' +
+    'deshalb kann die Summe kleiner sein als in der Rechnung der Abteilung. ' +
+    '€ je bew. Std.: so viel hat eine bewertete Stunde an diesem Tag bekommen. Stunden ohne Tag bekommen den Durchschnitt aller Tage; dafür geht von jedem Tag ein Teil ab. ' +
+    'Deshalb ist der Satz dann etwas kleiner als Topf ÷ bew. Std. Ein negativer Zuschlag ist ebenfalls eingerechnet.';
 
   function kennzahl(name, wert, klasse) { return h('div', { class: 'kennzahl' + (klasse ? ' ' + klasse : '') }, h('div', { class: 'name', text: name }), h('div', { class: 'wert', text: wert })); }
 
@@ -1239,11 +1303,14 @@
         erg.topfZuschlaege.map(function (x) { return ['Zuschlag Topf ' + abt[x.abteilung].name + ': ' + x.kommentar, euro(x.cent)]; })),
         ['Zu verteilen', euro(kt.zuVerteilenCent)]),
       h('h2', { text: 'Wohin es geht' }),
-      tabelle([{ t: 'Abteilung' }, { t: 'Anteil', zahl: true }, { t: 'Topf', zahl: true }, { t: 'Personen', zahl: true }, { t: 'Stunden', zahl: true }, { t: 'je bew. Stunde', zahl: true }, { t: 'In die Taschen', zahl: true, klasse: 'tasche' }],
+      tabelle([{ t: 'Abteilung' }, { t: 'Anteil', zahl: true }, { t: 'Topf', zahl: true }, { t: 'Personen', zahl: true }, { t: 'Std. gewertet', zahl: true }, { t: 'je bew. Stunde', zahl: true }, { t: 'In die Taschen', zahl: true, klasse: 'tasche' }],
         erg.abteilungen.map(function (a) {
           var g = gruppen.filter(function (x) { return x.abteilung.id === a.id; })[0];
-          return [a.name, prozent(a.anteilBp), euroB(a.topfCent), g ? String(g.personen.length) : '0', std(a.summeMinuten), euroB(a.satzCentJeStunde, 3), g ? euro(g.summeCent) : '–'];
+          return [a.name, prozent(a.anteilBp), euroB(a.topfCent), g ? String(g.personen.length) : '0', std(a.summeMinuten), (a.tagesgenau === true ? 'Ø ' : '') + euroB(a.satzCentJeStunde, 3), g ? euro(g.summeCent) : '–'];
         }), ['Summe', '', '', String(erg.personen.length), std(kt.minutenVerteilung), '', euro(kt.summeAuszahlungCent)]),
+      mitTagen(erg) ? h('p', { class: 'klein', text: 'Ø: Bei tagesgenauer Verteilung ist der Satz je bewertete Stunde ein Durchschnitt; an jedem Tag gilt ein eigener Satz (Seite „Trinkgeld je Tag“).' }) : null,
+      erg.sonderlisten.length ? h('p', { class: 'klein', text: 'Die Zeilen zeigen Topf und Stunden der Monatsliste; die Summe der Stunden und „In die Taschen“ enthalten auch die Sonderlisten.' }) : null,
+      erg.warnungen.filter(function (w) { return w.code === 'tagesmodus_ohne_abteilung'; }).map(function (w) { return h('p', { class: 'pruef-fehler', text: '⚠ ' + w.text }); }),
       h('h2', { text: 'Kontrolle' }),
       tabelle([{ t: '' }, { t: '', zahl: true }], [
         ['Zu verteilen', euro(kt.zuVerteilenCent)],
@@ -1288,10 +1355,10 @@
       return [tagesTeile(a), tabelle([{ t: 'Name' }, { t: 'Std. Export', zahl: true }, { t: 'Std. gewertet', zahl: true }, { t: 'Stufe', zahl: true }, { t: 'bew. Std.', zahl: true }].concat(tg ? [{ t: 'Tagesfaktor', zahl: true }] : [], [{ t: 'Betrag exakt', zahl: true }]),
         a.zeilen.map(function (z) {
           return [[z.name, z.regeln.map(function (r) { return h('span', { class: 'hinweis', text: r.text }); })],
-            std(z.minutenExport), std(z.minuten), z.faktorProzent + ' %', zahlB(TG.Bruch.von(z.bewerteteMinuten).durch(60), 2)].concat(tg ? [z.tagesfaktor === null ? '–' : zahlB(z.tagesfaktor, 3)] : [], [euroB(z.betragCent, 2)]);
+            std(z.minutenExport), std(z.minuten), z.faktorProzent + ' %', zahlB(TG.Bruch.von(z.bewerteteMinuten).durch(60), 2)].concat(tg ? [z.tagesfaktor === null ? '–' : zahlB(z.tagesfaktor, 4)] : [], [euroB(z.betragCent, 2)]);
         }), ['Summe', '', std(a.summeMinuten), '', zahlB(TG.Bruch.von(a.summeBewerteteMinuten).durch(60), 2)].concat(tg ? [''] : [], [euroB(a.summeBetragCent)]))];
     };
-    var rechenTitel = function (a) { return a.name + ' · ' + prozent(a.anteilBp) + ' · Topf ' + euroB(a.topfCent) + (a.zuschlagCent ? ' (inkl. Zuschlag ' + euro(a.zuschlagCent) + ')' : '') + ' · ' + euroB(a.satzCentJeStunde, 3) + ' je bewertete Stunde'; };
+    var rechenTitel = function (a) { return a.name + ' · ' + prozent(a.anteilBp) + ' · Topf ' + euroB(a.topfCent) + (a.zuschlagCent ? ' (inkl. Zuschlag ' + euro(a.zuschlagCent) + ')' : '') + ' · ' + satzText(a); };
     erg.abteilungen.forEach(function (a) {
       seiten.push(h('div', { class: 'seite' }, kopfzeile('Rechnung ' + a.name), h('p', { text: rechenTitel(a) }), rechenTabelle(a)));
     });
@@ -1300,7 +1367,7 @@
         h('p', { text: 'Verteilt nur nach den Stunden dieser Tage. Die Beträge sind in „In die Tasche“ enthalten.' }),
         l.abteilungen.filter(function (a) { return a.zeilen.length; }).map(function (a) { return [h('h2', { text: rechenTitel(a) }), rechenTabelle(a)]; })));
     });
-    if (erg.tagesmodus) seiten.push(h('div', { class: 'seite' }, kopfzeile('Trinkgeld je Tag'), tageTabelle(erg)));
+    if (mitTagen(erg)) seiten.push(h('div', { class: 'seite' }, kopfzeile('Trinkgeld je Tag'), tageTabelle(erg)));
     var hinweise = d.import.warnungen.concat(erg.warnungen, erg.hinweise);
     if (kt.differenzen.length || erg.festeAnteile.length || hinweise.length) {
       seiten.push(h('div', { class: 'seite' }, kopfzeile('Regeln und Hinweise'),
@@ -1370,15 +1437,24 @@
         ws.spalten = spalten; ws.naechste = 4;
         return ws;
       }
+      // Zeilenhöhe für umbrochenen Text, geschätzt aus der Spaltenbreite (Calibri 11: etwa 1,1 Zeichen je Breiteneinheit,
+      // fett etwa 1,0, Größe 9 etwa 1,35). Lieber etwas zu hoch als abgeschnitten.
+      function textHoehe(text, breite, art) {
+        var jeZeile = Math.max(1, Math.floor(breite * (art === 'klein' ? 1.35 : art === 'fett' ? 1.0 : 1.1)));
+        var n = String(text).split('\n').reduce(function (s, t) { return s + Math.max(1, Math.ceil(t.length / jeZeile)); }, 0);
+        return n * (art === 'klein' ? 12 : 15) + 4;
+      }
+      function breiteVon(ws, von, bis) { var b = 0; for (var i = von; i <= bis; i++) b += ws.getColumn(i).width || 9; return b; }
       function kopf(ws, einfrieren) {
-        var r = ws.getRow(ws.naechste++);
+        var r = ws.getRow(ws.naechste++), hoehe = 22;
         ws.spalten.forEach(function (sp, i) {
           var c = r.getCell(i + 1);
           c.value = sp.t; c.font = { bold: true, color: { argb: 'FF111111' } };
           c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GOLD } };
           c.alignment = { horizontal: sp.r ? 'right' : 'left', vertical: 'middle', wrapText: true }; c.border = rand;
+          if (sp.t) hoehe = Math.max(hoehe, textHoehe(sp.t, breiteVon(ws, i + 1, i + 1), 'fett'));
         });
-        r.height = 22;
+        r.height = hoehe;
         if (einfrieren) { ws.views = [{ state: 'frozen', ySplit: r.number, showGridLines: false }]; ws.pageSetup.printTitlesRow = r.number + ':' + r.number; }
         return r;
       }
@@ -1406,7 +1482,7 @@
 
       // 1. Taschen: was tatsächlich in jede Tasche kommt
       var t = blatt('Taschen', 'In die Taschen · ' + monatName(monat), [
-        { t: 'Name', b: 30 }, { t: 'Abteilung', b: 14 }, { t: 'Stunden', b: 10, f: ZEIT, r: true }, { t: 'Stufe', b: 16, r: true },
+        { t: 'Name', b: 30 }, { t: 'Abteilung', b: 14 }, { t: 'Std. gewertet', b: 10, f: ZEIT, r: true }, { t: 'Stufe', b: 16, r: true },
         { t: 'Trinkgeld exakt', b: 15, f: EURO, r: true }, { t: 'gerundet', b: 13, f: EURO, r: true }, { t: 'Abzug', b: 11, f: EURO, r: true },
         { t: 'In die Tasche', b: 16, f: EURO, r: true, tasche: true }, { t: 'Hinweis', b: 44, umbruch: true }]);
       kopf(t, true);
@@ -1423,6 +1499,15 @@
       // 2. Übersicht
       var u = blatt('Übersicht', 'Trinkgeld ' + monatName(monat), [{ t: '', b: 46, umbruch: true }, { t: '', b: 18, f: EURO, r: true }, { t: '', b: 14, r: true }, { t: '', b: 14, f: ZEIT, r: true }, { t: '', b: 16, f: EURO4, r: true }, { t: '', b: 18, f: EURO, r: true, tasche: false }]);
       var paar = function (name, wert, art) { var r = zeile(u, [name, wert], art); return r; };
+      // Text über die ganze Breite; Höhe nach Textlänge (art: 'fett' oder 'klein' wie die Schrift der Zelle)
+      var textZeile = function (text, art) {
+        var r = zeile(u, [text]); u.mergeCells(r.number, 1, r.number, 6); r.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+        r.height = Math.max(30, textHoehe(text, breiteVon(u, 1, 6), art)); return r;
+      };
+      erg.warnungen.filter(function (w) { return w.code === 'tagesmodus_ohne_abteilung'; }).forEach(function (w) {
+        zwischentitel(u, 'Achtung');
+        var r = textZeile(w.text, 'fett'); r.getCell(1).font = { bold: true, color: { argb: 'FF9B1C1C' } };
+      });
       zwischentitel(u, 'Ergebnis');
       paar('Zu verteilen', kt.zuVerteilenCent / 100);
       var rt = paar('In die Taschen', kt.summeAuszahlungCent / 100);
@@ -1435,47 +1520,57 @@
       erg.topfZuschlaege.forEach(function (x) { paar('Zuschlag Topf ' + abt[x.abteilung].name + ': ' + x.kommentar, x.cent / 100); });
       paar('Zu verteilen', kt.zuVerteilenCent / 100, 'summe');
       zwischentitel(u, 'Wohin es geht');
-      u.spalten = [{ t: 'Abteilung', b: 46 }, { t: 'Topf', f: EURO, r: true }, { t: 'Anteil', r: true }, { t: 'Stunden', f: ZEIT, r: true }, { t: 'je bew. Stunde', f: EURO4, r: true }, { t: 'In die Taschen', f: EURO, r: true, tasche: true }];
+      u.spalten = [{ t: 'Abteilung', b: 46 }, { t: 'Topf', f: EURO, r: true }, { t: 'Anteil', r: true }, { t: 'Std. gewertet', f: ZEIT, r: true },
+        { t: mitTagen(erg) ? 'je bew. Stunde (Ø bei tagesgenau)' : 'je bew. Stunde', f: EURO4, r: true }, { t: 'In die Taschen (nach Unterschrift)', f: EURO, r: true, tasche: true }];
       kopf(u, false);
       erg.abteilungen.forEach(function (a) {
         var g = gruppen.filter(function (x) { return x.abteilung.id === a.id; })[0];
-        zeile(u, [a.name, eur(a.topfCent), prozent(a.anteilBp), zeitwert(a.summeMinuten), eur(a.satzCentJeStunde, 4), g ? g.summeCent / 100 : 0]);
+        zeile(u, [a.name + (mitTagen(erg) && a.tagesgenau === true ? ' (tagesgenau)' : ''), eur(a.topfCent), prozent(a.anteilBp), zeitwert(a.summeMinuten), eur(a.satzCentJeStunde, 4), g ? g.summeCent / 100 : 0]);
       });
       zeile(u, ['Summe', '', '', zeitwert(kt.minutenVerteilung), '', kt.summeAuszahlungCent / 100], 'summe');
       u.spalten = [{ t: '', umbruch: true }, { t: '', r: true }, { t: '' }, { t: '' }, { t: '' }, { t: '' }];
+      textZeile('Topf und Stunden gehören zur Abteilung. „In die Taschen“ zählt jede Person bei der Abteilung, in der sie unterschreibt; wer in mehreren Abteilungen gearbeitet hat, steht dort mit seinem ganzen Betrag.' +
+        (mitTagen(erg) ? ' Ø: Bei tagesgenauer Verteilung gilt an jedem Tag ein eigener Satz (Blatt „Tage“).' : '') +
+        (erg.sonderlisten.length ? ' Die Zeilen zeigen Topf und Stunden der Monatsliste; die Summe der Stunden und „In die Taschen“ enthalten auch die Sonderlisten.' : ''), 'klein')
+        .getCell(1).font = { size: 9, color: { argb: 'FF5F5B52' } };
       zwischentitel(u, 'Kontrollsummen');
       kt.pruefungen.forEach(function (p) { zeile(u, [p.name, p.ok ? '✓ stimmt' : '✗ STIMMT NICHT']); });
       zeile(u, ['Summe der exakten Beträge', eur(kt.summeExaktCent)]); u.getRow(u.naechste - 1).getCell(2).numFmt = EURO;
       zeile(u, ['Summe gerundet', kt.summeGerundetCent / 100]); u.getRow(u.naechste - 1).getCell(2).numFmt = EURO;
       zeile(u, ['Stunden laut Export', zeitwert(kt.minutenExport)]); u.getRow(u.naechste - 1).getCell(2).numFmt = ZEIT;
+      // als Text: negative Zeiten zeigt Excel im Format [h]:mm nicht an
+      zeile(u, ['Änderung durch Regeln (Deckel, Pauschalen, Zu- und Abschläge)', (kt.minutenDifferenz < 0 ? '−' : '+') + std(Math.abs(kt.minutenDifferenz || 0))]);
+      zeile(u, ['Stunden in der Verteilung', zeitwert(kt.minutenVerteilung)]); u.getRow(u.naechste - 1).getCell(2).numFmt = ZEIT;
       zwischentitel(u, 'Wer');
       zeile(u, ['erstellt von', k.erstelltVonName]); zeile(u, ['geprüft von', k.geprueftVonName || '']); zeile(u, ['freigegeben von', k.freigegebenVonName || '']);
       var hinweise = d.import.warnungen.concat(erg.warnungen, erg.hinweise);
-      if (hinweise.length) { zwischentitel(u, 'Warnungen und Hinweise'); hinweise.forEach(function (w) { var r = zeile(u, [w.text]); u.mergeCells(r.number, 1, r.number, 6); r.getCell(1).alignment = { wrapText: true, vertical: 'top' }; r.height = 30; }); }
+      if (hinweise.length) { zwischentitel(u, 'Warnungen und Hinweise'); hinweise.forEach(function (w) { textZeile(w.text); }); }
 
       // 3. Rechnung je Abteilung
+      var mitFaktor = mitTagen(erg);
       var rechenSpalten = [{ t: 'Personal-Nr.', b: 12 }, { t: 'Name', b: 30 }, { t: 'Std. Export', b: 12, f: ZEIT, r: true }, { t: 'Std. gewertet', b: 13, f: ZEIT, r: true }, { t: 'Stufe %', b: 9, r: true },
-        { t: 'bew. Stunden', b: 13, f: '0.00', r: true }, { t: 'Betrag exakt', b: 15, f: EURO4, r: true }].concat(
+        { t: 'bew. Std. (dezimal)', b: 13, f: '0.00', r: true }, { t: 'Betrag exakt', b: 15, f: EURO4, r: true }].concat(
         // Tagesmodus: Tagesfaktor je Person (1 = Stunden so viel wert wie der Durchschnitt)
-        erg.tagesmodus ? [{ t: 'Tagesfaktor', b: 12, f: '0.000', r: true }] : [], [{ t: 'Regeln', b: 52, umbruch: true }]);
+        mitFaktor ? [{ t: 'Tagesfaktor', b: 12, f: '0.0000', r: true }] : [], [{ t: 'Regeln', b: 52, umbruch: true }]);
       var bew = function (b) { return Number(TG.Bruch.von(b).durch(60).alsText(4).replace(',', '.')); };
-      // so viele Stellen wie das Zellformat, damit Excel nicht ein zweites Mal rundet (Anzeige wie auf dem Bildschirm)
-      var faktor = function (x) { return (x.tagesfaktor === undefined || x.tagesfaktor === null) ? '' : Number(TG.Bruch.von(x.tagesfaktor).alsText(3).replace(',', '.')); };
+      // Tagesfaktor ungerundet (so genau wie eine Excel-Zahl), damit man den Betrag mit der Formel im Blatt nachrechnen kann; angezeigt mit 4 Stellen
+      var faktor = function (x) { return (x.tagesfaktor === undefined || x.tagesfaktor === null) ? '' : Number(TG.Bruch.von(x.tagesfaktor).alsText(15).replace(',', '.')); };
       var bew2 = function (b) { return Number(TG.Bruch.von(b).durch(60).alsText(2).replace(',', '.')); };
       // Tagesmodus: eine Textzeile, woraus der Topf besteht
       function teileZeile(ws, a) {
         if (a.tagesgenau !== true) return;
         var tz = ws.getRow(ws.naechste++);
         ws.mergeCells(tz.number, 1, tz.number, ws.spalten.length);
-        tz.getCell(1).value = tagesTeile(a).textContent; tz.getCell(1).alignment = { wrapText: true, vertical: 'top' }; tz.height = 30;
+        var tx = tagesTeile(a).textContent;
+        tz.getCell(1).value = tx; tz.getCell(1).alignment = { wrapText: true, vertical: 'top' }; tz.height = Math.max(30, textHoehe(tx, breiteVon(ws, 1, ws.spalten.length)));
       }
       function rechenBlatt(ws, a) {
         a.zeilen.forEach(function (x) {
-          zeile(ws, [x.personalNr, x.name, zeitwert(x.minutenExport), zeitwert(x.minuten), x.faktorProzent, bew(x.bewerteteMinuten), eur(x.betragCent, 4)].concat(erg.tagesmodus ? [faktor(x)] : [], [x.regeln.map(function (r) { return r.text; }).join('; ')]));
+          zeile(ws, [x.personalNr, x.name, zeitwert(x.minutenExport), zeitwert(x.minuten), x.faktorProzent, bew(x.bewerteteMinuten), eur(x.betragCent, 4)].concat(mitFaktor ? [faktor(x)] : [], [x.regeln.map(function (r) { return r.text; }).join('; ')]));
         });
-        zeile(ws, ['', 'Summe', '', zeitwert(a.summeMinuten), '', bew(a.summeBewerteteMinuten), eur(a.summeBetragCent, 4)].concat(erg.tagesmodus ? [''] : [], ['']), 'summe');
+        zeile(ws, ['', 'Summe', '', zeitwert(a.summeMinuten), '', bew(a.summeBewerteteMinuten), eur(a.summeBetragCent, 4)].concat(mitFaktor ? [''] : [], ['']), 'summe');
       }
-      var titelVon = function (a) { return prozent(a.anteilBp) + ' · Topf ' + euroB(a.topfCent) + (a.zuschlagCent ? ' (inkl. Zuschlag ' + euro(a.zuschlagCent) + ')' : '') + ' · ' + euroB(a.satzCentJeStunde, 3) + ' je bewertete Stunde'; };
+      var titelVon = function (a) { return prozent(a.anteilBp) + ' · Topf ' + euroB(a.topfCent) + (a.zuschlagCent ? ' (inkl. Zuschlag ' + euro(a.zuschlagCent) + ')' : '') + ' · ' + satzText(a); };
       erg.abteilungen.forEach(function (a) {
         var ws = blatt('Rechnung ' + a.name, 'Rechnung ' + a.name + ' · ' + titelVon(a), rechenSpalten, true);
         teileZeile(ws, a);
@@ -1493,24 +1588,33 @@
       });
 
       // Tagesmodus: Trinkgeld je Tag, je tagesgenauer Abteilung Topf, bewertete Stunden und Euro je bewertete Stunde
-      if (erg.tagesmodus) {
-        var sp = tageSpalten(erg);
-        var tSpalten = [{ t: 'Datum', b: 12 }, { t: 'Tag', b: 6 }, { t: 'Trinkgeld', b: 14, f: EURO, r: true }].concat(sp.mitListe ? [{ t: 'Liste', b: 20 }] : []);
-        sp.ids.forEach(function (id) { tSpalten.push({ t: 'Topf ' + sp.namen[id], b: 15, f: EURO, r: true }, { t: 'bew. Std. ' + sp.namen[id], b: 13, f: '0.00', r: true }, { t: '€ je bew. Std. ' + sp.namen[id], b: 14, f: EURO, r: true }); });
+      if (mitTagen(erg)) {
+        var sp = tageSpalten(erg), tSummen = tageSummen(erg, sp);
+        // Spalte Datum so breit, dass die (fetten) Namen der Summenzeilen ganz zu sehen sind („Summe Feiertag“)
+        var datumBreite = tSummen.reduce(function (m, ts) { return Math.max(m, ts.name.length + 2); }, 12);
+        var tSpalten = [{ t: 'Datum', b: datumBreite }, { t: 'Tag', b: 6 }, { t: 'Trinkgeld', b: 14, f: EURO, r: true }].concat(sp.mitListe ? [{ t: 'Liste', b: 20 }] : []);
+        sp.ids.forEach(function (id) { tSpalten.push({ t: 'Topf ' + sp.namen[id], b: 15, f: EURO4, r: true }, { t: 'bew. Std. ' + sp.namen[id], b: 13, f: '0.00', r: true }, { t: '€ je bew. Std. ' + sp.namen[id], b: 14, f: EURO, r: true }); });
         var wt = blatt('Tage', 'Trinkgeld je Tag · ' + monatName(monat), tSpalten, sp.ids.length > 1);
         kopf(wt, true);
-        var summeTage = 0;
         erg.tage.forEach(function (t) {
-          summeTage += t.cent;
           var w = [datumText(t.datum), wochentag(t.datum), t.cent / 100].concat(sp.mitListe ? [t.liste === 'haupt' ? '' : t.listeName] : []);
           sp.ids.forEach(function (id) {
             var x = t.abteilungen[id];
             if (!x) { w.push('', '', ''); return; }
-            w.push(eur(x.topfCent), bew2(x.bewerteteMinuten), x.imMonatsteil ? (TG.Bruch.von(x.topfCent).istNull() ? '' : 'niemand da') : eur(x.satzCentJeStunde));
+            w.push(eur(x.topfCent, 4), bew2(x.bewerteteMinuten), x.imMonatsteil ? (TG.Bruch.von(x.topfCent).istNull() ? '' : 'niemand da') : eur(x.satzCentJeStunde));
           });
           zeile(wt, w);
         });
-        zeile(wt, ['Summe', '', summeTage / 100], 'summe');
+        tSummen.forEach(function (ts) {
+          var tf = [ts.name, '', ts.cent / 100].concat(sp.mitListe ? [''] : []);
+          sp.ids.forEach(function (id) { tf.push(ts.topf ? eur(ts.topf[id], 4) : '', ts.gew ? bew2(ts.gew[id]) : '', ''); });
+          zeile(wt, tf, 'summe');
+        });
+        wt.naechste++;
+        var lz = wt.getRow(wt.naechste++);
+        wt.mergeCells(lz.number, 1, lz.number, tSpalten.length);
+        lz.getCell(1).value = TAGE_LEGENDE; lz.getCell(1).alignment = { wrapText: true, vertical: 'top' }; lz.getCell(1).font = { size: 9, color: { argb: 'FF5F5B52' } };
+        lz.height = textHoehe(TAGE_LEGENDE, breiteVon(wt, 1, tSpalten.length), 'klein');
       }
 
       // 4. Regeln und feste Anteile

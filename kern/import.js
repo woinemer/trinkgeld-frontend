@@ -15,6 +15,8 @@ var TG = (typeof globalThis.TG !== 'undefined') ? globalThis.TG : (globalThis.TG
   ImportFehler.prototype = Object.create(Error.prototype);
 
   var LEER = { text: null, zahl: null, formel: null };
+  // Ab dieser Dauer (Minuten) ohne Unterbrechung gestempelt gibt der Import eine Warnung aus.
+  var LANGE_ANWESENHEIT_MIN = 16 * 60;
 
   function zelle(tabelle, r, c) {
     var z = tabelle.zeilen[r];
@@ -161,6 +163,8 @@ var TG = (typeof globalThis.TG !== 'undefined') ? globalThis.TG : (globalThis.TG
       }
     });
 
+    langeAnwesenheit(zeilen).forEach(function (w) { warnungen.push(w); });
+
     var monate = {};
     zeilen.forEach(function (z) { monate[z.datum.slice(0, 7)] = true; });
     var monatsListe = Object.keys(monate).sort();
@@ -175,6 +179,43 @@ var TG = (typeof globalThis.TG !== 'undefined') ? globalThis.TG : (globalThis.TG
       zeilen: zeilen,
       warnungen: warnungen
     };
+  }
+
+  // Arbeitszeilen einer Person, die ohne Pause aneinander anschließen (oder sich überlappen) und zusammen länger als
+  // 16 Stunden sind, z. B. wieder eingestempelt statt ausgestempelt: melden, nie korrigieren.
+  // Arbeitet auf gelesenen Zeilen, damit auch schon gespeicherte Exporte geprüft werden können.
+  // arbeitszeitarten: welche Zeitarten Arbeitszeit sind; ohne Angabe nur "-" (Arbeitszeit bei lohn-ag).
+  function langeAnwesenheit(zeilen, arbeitszeitarten) {
+    var Z = TG.Zeit, proPerson = {}, warnungen = [], arbeit = {};
+    (arbeitszeitarten || ['-']).forEach(function (a) { arbeit[a] = true; });
+    zeilen.forEach(function (z) {
+      // nur Arbeitszeilen mit Beginn und Ende (ein Adapter ohne Uhrzeiten wird nicht geprüft)
+      if (arbeit[z.zeitart] !== true || typeof z.datum !== 'string' || typeof z.vonMin !== 'number' || typeof z.bisMin !== 'number' || !isFinite(z.vonMin) || !isFinite(z.bisMin)) return;
+      (proPerson[z.personalNr] = proPerson[z.personalNr] || []).push(z);
+    });
+    Object.keys(proPerson).forEach(function (nr) {
+      var liste = proPerson[nr].map(function (z) {
+        var start = Z.tagNummer(z.datum) * 1440 + z.vonMin;
+        var ende = Z.tagNummer(z.datum) * 1440 + z.bisMin + (z.bisMin < z.vonMin ? 1440 : 0);
+        return { z: z, start: start, ende: ende };
+      }).sort(function (a, b) { return a.start - b.start || a.ende - b.ende || a.z.zeile - b.z.zeile; });
+      var kette = null;
+      function melde(k) {
+        if (!k || k.ende - k.start <= LANGE_ANWESENHEIT_MIN) return;
+        var n = k.zeilen.length;
+        warnungen.push({ code: 'lange_anwesenheit', zeile: k.erste.zeile, personalNr: nr, name: k.erste.name, zeilen: k.zeilen,
+          text: (n > 1 ? 'Zeilen ' + k.zeilen.slice(0, -1).join(', ') + ' und ' + k.zeilen[n - 1] : 'Zeile ' + k.zeilen[0]) + ' (' + k.erste.name + '): ab ' +
+            k.erste.datum.split('-').reverse().join('.') + ' ' + ('0' + Z.textAusMinuten(k.erste.vonMin)).slice(-5) + ' Uhr ohne Unterbrechung ' + Z.textAusMinuten(k.ende - k.start) +
+            ' Stunden eingestempelt. Bitte prüfen, ob vergessen wurde auszustempeln.' });
+      }
+      liste.forEach(function (x) {
+        if (kette && x.start <= kette.ende) { kette.ende = Math.max(kette.ende, x.ende); kette.zeilen.push(x.z.zeile); return; }
+        melde(kette);
+        kette = { start: x.start, ende: x.ende, erste: x.z, zeilen: [x.z.zeile] };
+      });
+      melde(kette);
+    });
+    return warnungen;
   }
 
   // ---------------------------------------------------------------- Tagesliste (Trinkgeld je Tag)
@@ -462,6 +503,7 @@ var TG = (typeof globalThis.TG !== 'undefined') ? globalThis.TG : (globalThis.TG
     blattZuTabelle: blattZuTabelle,
     lese: lese,
     leseTagesliste: leseTagesliste,
+    langeAnwesenheit: langeAnwesenheit,
     LOHNAG_SPALTEN: LOHNAG_SPALTEN
   };
 })(TG);
